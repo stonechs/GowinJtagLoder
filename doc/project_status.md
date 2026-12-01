@@ -21,6 +21,7 @@
 - 源项目记录的 1-bit SERV、压缩指令、27 MHz Dhrystone 三轮实板测量和 16 KiB 下载测试也保留在进展文档中。
 - 2026-12-01 在本独立副本内重新验证：PC CLI 离线测试 5/5 通过；USER1 末位标记 Verilator 仿真通过；RAM read/continuation testbench 通过；SERV W=1、COMPRESS=1 系统集成仿真通过；通用例化示例 Icarus elaboration 通过；FuseSoC `--cores-root . run --setup --target=tangnano4k servant` 成功展开 Gowin 工程输入。
 - 本次未在副本目录运行 Gowin 综合/P&R，也未重新下载位流或做板测；需按目标板和本机工具路径继续验证。
+- 新增 [`Agent交接说明.md`](Agent交接说明.md)，供后续 Agent 接手时快速了解目录、约束和验证基线。
 - P&R 曾有 TCK 时钟未约束 TA1132 警告；实板功能验证不能视作完整 STA 签核。
 
 ## 遗留事项

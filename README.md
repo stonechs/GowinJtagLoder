@@ -10,6 +10,7 @@ Tang Nano 4K USER1 JTAG RAM loader 与可复用 RTL IP 的独立整理副本。�
 - [`script/tangnano4k_jtag_word_loader.py`](script/tangnano4k_jtag_word_loader.py)：主机端 `.bin` 加载、逐字读回和状态检查 CLI。
 - [`samples/blinky.bin`](samples/blinky.bin)：44 字节示例程序；来源工程记录过通过 JTAG loader 下载和回读。
 - [`doc/project_status.md`](doc/project_status.md)：本副本的范围、验证记录和依赖状态。
+- [`doc/Agent交接说明.md`](doc/Agent交接说明.md)：可交给新 Agent 的项目背景、执行约定和验证边界。
 
 ## 主机端使用
 
