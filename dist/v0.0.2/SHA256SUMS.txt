@@ -1,0 +1,1 @@
+2260a51aa3823516a5d1fc275b21a1f02720122b9019f64c368edd43dca453b2  GoWinJtagLoader-v0.0.2-source.zip
