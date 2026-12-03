@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 `default_nettype none
-module jtag_user1_word_loader_ram_tb;
+module jtag_user1_word_loader_ram_tb #(parameter WORD_ADDR_WIDTH = 16);
    reg clk = 1'b0;
    reg rst = 1'b1;
    reg [32:0] token = 33'd0;
@@ -21,21 +21,24 @@ module jtag_user1_word_loader_ram_tb;
    wire write_done;
    wire [31:0] read_data;
    wire read_data_toggle;
+   wire read_complete;
    wire data_busy;
    reg saw_overflow = 1'b0;
    reg read_toggle_before;
    integer writes = 0;
+   integer reads = 0;
    integer i;
 
    always #5 clk = !clk;
 
-   jtag_user1_word_loader_ram #(.MEM_BYTES(16384)) dut (
-      .i_clk(clk), .i_rst(rst), .i_token(token),
+   jtag_user1_word_loader_ram #(.MEM_BYTES(16384), .WORD_ADDR_WIDTH(WORD_ADDR_WIDTH)) dut (
+      .i_clk(clk), .i_rst(rst), .i_read_capture(1'b0), .i_token(token),
       .i_token_valid(token_valid), .i_write_mode(write_mode), .i_read_mode(read_mode),
       .o_wb_adr(wb_adr), .o_wb_dat(wb_dat), .o_wb_sel(wb_sel),
       .o_wb_we(wb_we), .o_wb_cyc(wb_cyc), .i_wb_rdt(wb_rdt),
       .i_wb_ack(wb_ack), .i_wb_error(wb_error),
-      .o_read_data(read_data), .o_read_data_toggle(read_data_toggle), .o_data_busy(data_busy),
+      .o_read_data(read_data), .o_read_data_toggle(read_data_toggle),
+      .o_read_complete(read_complete), .o_data_busy(data_busy),
       .o_address_error_set(address_error_set),
       .o_wb_error_set(wb_error_set), .o_overflow_set(overflow_set),
       .o_write_done(write_done)
@@ -49,6 +52,7 @@ module jtag_user1_word_loader_ram_tb;
 
    always @(posedge clk) begin
       if (wb_cyc && wb_ack) writes <= writes + 1;
+      if (read_complete) reads <= reads + 1;
       if (overflow_set) saw_overflow <= 1'b1;
    end
 
@@ -86,35 +90,34 @@ module jtag_user1_word_loader_ram_tb;
       if (ram.mem[1] !== 32'h89ABCDEF)
          $fatal(1, "second RAM word mismatch: %08x", ram.mem[1]);
 
-      // A token arriving while the previous Wishbone write is still active
-      // is dropped and reported as OVERFLOW, not as an address fault.
+      // Consecutive tokens use word-address +1 after ACK.
       send_token({1'b1, 8'h01, 24'h000020});
       send_token({1'b0, 32'h11223344});
       send_token({1'b0, 32'h55667788});
       wait_settle();
-      if (!saw_overflow) $fatal(1, "downstream busy token did not set OVERFLOW");
-      if (writes != 3 || ram.mem[8] !== 32'h11223344)
-         $fatal(1, "busy token was not dropped cleanly");
+      if (saw_overflow) $fatal(1, "timely ACK incorrectly set OVERFLOW");
+      if (writes != 4 || ram.mem[8] !== 32'h11223344 || ram.mem[9] !== 32'h55667788)
+         $fatal(1, "consecutive word-address writes failed");
 
       // The final aligned RAM word is accepted; the next word is rejected.
       send_token({1'b1, 8'h01, 24'h003FFC});
       send_token({1'b0, 32'hA5A55A5A});
       wait_settle();
-      if (writes != 4 || ram.mem[4095] !== 32'hA5A55A5A)
+      if (writes != 5 || ram.mem[4095] !== 32'hA5A55A5A)
          $fatal(1, "last valid RAM word was not written");
       send_token({1'b0, 32'hDEADBEEF});
       wait_settle();
-      if (writes != 4) $fatal(1, "out-of-range write was issued");
+      if (writes != 5) $fatal(1, "out-of-range write was issued");
 
       // Invalid SET_ADDR values must block following data tokens.
       send_token({1'b1, 8'h01, 24'h004000});
       send_token({1'b0, 32'h01020304});
       wait_settle();
-      if (writes != 4) $fatal(1, "out-of-range SET_ADDR was not rejected");
+      if (writes != 5) $fatal(1, "out-of-range SET_ADDR was not rejected");
       send_token({1'b1, 8'h01, 24'h000002});
       send_token({1'b0, 32'h01020304});
       wait_settle();
-      if (writes != 4) $fatal(1, "unaligned SET_ADDR was not rejected");
+      if (writes != 5) $fatal(1, "unaligned SET_ADDR was not rejected");
 
       // READ starts at the current address; each continuation fetches the
       // next word. READ_DATA_END must not issue an extra RAM transaction.
@@ -129,6 +132,7 @@ module jtag_user1_word_loader_ram_tb;
       wait_settle();
       if (read_data !== 32'h89ABCDEF)
          $fatal(1, "READ continuation did not return word 1: %08x", read_data);
+      if (reads != 2) $fatal(1, "expected two read-complete events, got %0d", reads);
       read_toggle_before = read_data_toggle;
       send_token({1'b1, 8'h06, 24'd0});
       read_mode = 1'b0;
@@ -136,7 +140,7 @@ module jtag_user1_word_loader_ram_tb;
       if (read_data_toggle !== read_toggle_before)
          $fatal(1, "READ_DATA_END incorrectly issued an extra RAM read");
 
-      $display("PASS jtag_user1_word_loader_ram_tb: writes, reads, serial +4, range/alignment, overflow");
+      $display("PASS jtag_user1_word_loader_ram_tb: writes, reads, word +1, range/alignment");
       $finish;
    end
 endmodule

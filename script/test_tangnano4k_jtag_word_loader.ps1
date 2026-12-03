@@ -10,7 +10,7 @@ $toolBinDir = Split-Path -Parent (Get-Command verilator -ErrorAction Stop).Sourc
 $verilator = Join-Path $toolBinDir 'verilator_bin.exe'
 $verilatorRoot = Join-Path (Split-Path -Parent $toolBinDir) 'share\verilator'
 $compiler = (Get-Command g++ -ErrorAction Stop).Source
-$core = Join-Path $repoRoot 'servant\jtag_user1_word_loader_core.v'
+$core = Join-Path $repoRoot 'SRC\Async\jtag_user1_word_loader_core.v'
 $testbench = Join-Path $repoRoot 'bench\jtag_user1_word_loader_tb.v'
 $objDir = Join-Path $outputPath 'verilator_obj'
 $mainCpp = Join-Path $objDir 'main.cpp'
@@ -61,8 +61,15 @@ int main(int argc, char** argv) {
     $compileArgs = @('-std=c++20', '-O1', '-D_GLIBCXX_USE_CXX11_ABI=0', "-I$objDir",
         "-I$(Join-Path $verilatorRoot 'include')", "-I$(Join-Path $verilatorRoot 'include\vltstd')") +
         $generatedCpp + @($mainCpp, $timeStub) + $runtimeCpp + @('-o', $exe)
-    & $compiler @compileArgs 2>&1 | Tee-Object -FilePath $logPath -Append
-    if ($LASTEXITCODE -ne 0) { throw "C++ compilation failed with exit code $LASTEXITCODE" }
+    $compilePreference = $ErrorActionPreference
+    try {
+        # GCC warnings arrive on stderr; keep them in the log without treating
+        # them as terminating PowerShell errors. The process exit code remains authoritative.
+        $ErrorActionPreference = 'Continue'
+        & $compiler @compileArgs 2>&1 | Tee-Object -FilePath $logPath -Append
+        $compileExitCode = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $compilePreference }
+    if ($compileExitCode -ne 0) { throw "C++ compilation failed with exit code $compileExitCode" }
 
     & $exe 2>&1 | Tee-Object -FilePath $logPath -Append
     if ($LASTEXITCODE -ne 0) { throw "Word-loader simulation failed with exit code $LASTEXITCODE" }

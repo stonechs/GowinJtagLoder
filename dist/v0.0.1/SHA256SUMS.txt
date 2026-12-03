@@ -1,1 +1,0 @@
-e5320d831388497f31b4b5c46f792205d1f3636e29826a06ce91dfbe9671dd4e  GoWinJtagLoader-v0.0.1-source.zip

@@ -18,16 +18,16 @@ $verilatorRoot = Join-Path (Split-Path -Parent $toolBinDir) 'share\verilator'
 $compiler = (Get-Command g++ -ErrorAction Stop).Source
 $rtl = @((Get-ChildItem (Join-Path $repoRoot 'rtl') -Filter '*.v' -File).FullName) +
        @((Get-ChildItem (Join-Path $repoRoot 'servile') -Filter '*.v' -File).FullName) +
-       @((Join-Path $repoRoot 'servant\servant.v'),
-         (Join-Path $repoRoot 'servant\servant_gpio.v'),
-         (Join-Path $repoRoot 'servant\servant_mux.v'),
-         (Join-Path $repoRoot 'servant\servant_timer.v'),
-         (Join-Path $repoRoot 'servant\servant_debug_mailbox.v'),
-         (Join-Path $repoRoot 'servant\servant_ram.v'),
-         (Join-Path $repoRoot 'servant\servant_jtag_ram_system.v'),
-         (Join-Path $repoRoot 'servant\jtag_user1_word_loader_core.v'),
-         (Join-Path $repoRoot 'servant\jtag_user1_word_loader_ram.v'),
-         (Join-Path $repoRoot 'servant\jtag_user1_word_loader_ip.v'),
+       @((Join-Path $repoRoot '3party\servant\servant.v'),
+         (Join-Path $repoRoot '3party\servant\servant_gpio.v'),
+         (Join-Path $repoRoot '3party\servant\servant_mux.v'),
+         (Join-Path $repoRoot '3party\servant\servant_timer.v'),
+         (Join-Path $repoRoot '3party\servant\servant_debug_mailbox.v'),
+         (Join-Path $repoRoot '3party\servant\servant_ram.v'),
+         (Join-Path $repoRoot 'SRC\servant_jtag_ram_system.v'),
+         (Join-Path $repoRoot 'SRC\Async\jtag_user1_word_loader_core.v'),
+         (Join-Path $repoRoot 'SRC\jtag_user1_word_loader_ram.v'),
+         (Join-Path $repoRoot 'SRC\Async\jtag_user1_word_loader_ip.v'),
          (Join-Path $repoRoot 'bench\jtag_user1_word_loader_system_tb.v'))
 $mainCpp = Join-Path $obj 'main.cpp'
 $timeStub = Join-Path $obj 'time_stub.cpp'

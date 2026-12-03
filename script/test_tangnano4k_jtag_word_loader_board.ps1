@@ -62,6 +62,13 @@ if ($programExit -ne 0 -or $programText -notmatch '(?im)\bVerify\s+success\b') {
     throw "SRAM programming/verify failed. See $programLog"
 }
 
+$smoke = Join-Path $PSScriptRoot 'test_tangnano4k_jtag_word_loader_smoke.py'
+$smokeLog = Join-Path $logDir "board-smoke-$stamp.log"
+& $Python $smoke --ftd2xx $Ftd2xx --channel "$Channel" --log $smokeLog
+if ($LASTEXITCODE -ne 0) {
+    throw "JTAG loader smoke test failed. See $smokeLog"
+}
+
 $loader = Join-Path $PSScriptRoot 'tangnano4k_jtag_word_loader.py'
 $loaderArgs = @($loader, $Image, '--ftd2xx', $Ftd2xx, '--channel', "$Channel", '--log', $loaderLog)
 & $Python @loaderArgs
@@ -72,4 +79,5 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "BOARD TEST: PASS"
 Write-Host "Image: $Image"
 Write-Host "Programmer log: $programLog"
+Write-Host "Smoke log: $smokeLog"
 Write-Host "Loader log: $loaderLog"

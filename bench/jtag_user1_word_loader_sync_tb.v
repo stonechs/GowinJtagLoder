@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 `default_nettype none
-module jtag_user1_word_loader_sync_tb;
+module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
    reg sys_clk = 1'b0;
    reg tck = 1'b0;
    reg rst = 1'b1;
@@ -16,7 +16,10 @@ module jtag_user1_word_loader_sync_tb;
    wire [7:0] status;
    wire [31:0] wb_adr, wb_dat, wb_rdt;
    wire [3:0] wb_sel;
-   wire wb_we, wb_cyc, wb_ack;
+   wire wb_we, wb_cyc, wb_ack, ram_ack;
+   reg ack_stall = 1'b0;
+   reg expect_drop = 1'b0;
+   reg [32:0] held_token = 33'd0;
    reg [32:0] sampled;
    integer bit_index;
    integer cycles;
@@ -25,9 +28,12 @@ module jtag_user1_word_loader_sync_tb;
    integer capture_before = 0;
    integer deassert_mode = 0;
    always @(posedge sys_clk) begin
+      if (!rst && dut.update_sync_sys && dut.scan_phase == dut.SCAN_SHIFT)
+         $fatal(1, "Update overlaps USER1 SCAN_SHIFT at t=%0t: tck_rise=%b tck_fall=%b capture_shift=%b",
+                $time, dut.tck_rise_sys, dut.tck_fall_sys,
+                dut.capture_shift_sync_sys);
       if (!rst && dut.token_valid)
-         $display("UPDATE scan=%09x last_sample_pending=%b t=%0t",
-                  dut.scan_shift_user1, dut.last_sample_pending, $time);
+         $display("UPDATE scan=%09x t=%0t", dut.scan_shift_user1, $time);
    end
 
    always #9 sys_clk = !sys_clk; // 55.56 MHz
@@ -38,7 +44,8 @@ module jtag_user1_word_loader_sync_tb;
       forever #200 tck = !tck; // 2.5 MHz, asynchronous phase to sys_clk
    end
 
-   jtag_user1_word_loader_sync_ip #(.MEM_BYTES(16384), .DEBUG_TRACE(1)) dut (
+   jtag_user1_word_loader_sync_ip #(.MEM_BYTES(16384),
+      .USER2_SCAN_WIDTH(USER2_SCAN_WIDTH), .DEBUG_TRACE(USER2_SCAN_WIDTH == 33)) dut (
       .i_sys_clk(sys_clk), .i_rst(rst), .i_jtag_tck(tck),
       .i_jtag_tdi(tap_tdi), .i_jtag_capture_shift(capture_shift),
       .i_jtag_update(update), .i_jtag_user1(user1), .i_jtag_user2(user2),
@@ -48,10 +55,11 @@ module jtag_user1_word_loader_sync_tb;
       .o_serv_hold(hold), .o_status(status)
    );
 
+   assign wb_ack = ram_ack && !ack_stall;
    servant_ram #(.depth(16384), .memfile(""), .RESET_STRATEGY("MINI")) ram (
       .i_wb_clk(sys_clk), .i_wb_rst(rst), .i_wb_adr(wb_adr[13:2]),
       .i_wb_dat(wb_dat), .i_wb_sel(wb_sel), .i_wb_we(wb_we),
-      .i_wb_cyc(wb_cyc), .o_wb_rdt(wb_rdt), .o_wb_ack(wb_ack)
+      .i_wb_cyc(wb_cyc), .o_wb_rdt(wb_rdt), .o_wb_ack(ram_ack)
    );
 
    task scan_user1;
@@ -87,22 +95,27 @@ module jtag_user1_word_loader_sync_tb;
          update = 1'b0;
          @(posedge tck); // Exit1-DR -> Update-DR
          if (deassert_mode == 2) begin
-            // Negative timing case: qualifier deasserts one TCK later than
-            // the first edge where the registered TAP state should be stable.
+            // Deliberately invalid stimulus: hold the Shift qualifier until
+            // after the Exit1-DR -> Update-DR edge. This is a fault injection,
+            // not a supported GW_JTAG timing target.
             #1 capture_shift = 1'b0;
          end
          #1 update = 1'b1;
          @(posedge tck); // Update-DR -> Run-Test/Idle
          #1 update = 1'b0;
          repeat (2) @(posedge tck); // Idle/CDC settling
-         $display("SCAN sent=%09x shifted=%09x mailbox=%09x last_pending=%b tdi=%b adr=%08x rdata=%08x tdo=%09x",
-                  token, dut.scan_shift_user1, dut.token_mailbox,
-                  dut.last_sample_pending, tap_tdi, wb_adr, dut.read_data,
+         $display("SCAN sent=%09x shifted=%09x tdi=%b adr=%08x rdata=%08x tdo=%09x",
+                  token, dut.scan_shift_user1, tap_tdi, wb_adr, dut.read_data,
                   tdo_word);
-         if (dut.last_sample_pending !== 1'b0 || dut.scan_phase !== dut.SCAN_IDLE)
-            $fatal(1, "USER1 frame did not consume final-sample marker and return idle");
-         if (dut.token_mailbox !== token)
-            $fatal(1, "Update mailbox mismatch: sent %09x got %09x", token, dut.token_mailbox);
+         if (dut.scan_phase !== dut.SCAN_IDLE)
+            $fatal(1, "USER1 frame did not return idle");
+         if (expect_drop) begin
+            if (dut.scan_shift_user1 !== held_token)
+               $fatal(1, "busy scan changed held token: expected %09x got %09x", held_token, dut.scan_shift_user1);
+         end else if (!((token[32] && token[31:24] == 8'h03) ||
+                        (!token[32] && dut.read_mode)) &&
+                      dut.scan_shift_user1 !== token)
+            $fatal(1, "Update scan buffer mismatch: sent %09x got %09x", token, dut.scan_shift_user1);
       end
    endtask
 
@@ -163,26 +176,56 @@ module jtag_user1_word_loader_sync_tb;
       scan_user1({1'b1, 8'h04, 24'd0}, sampled); // HOLD
       wait_idle();
       if (!hold) $fatal(1, "HOLD command not received");
-      if (!status[7]) $fatal(1, "first USER1 Update event was not traced");
+      if (USER2_SCAN_WIDTH == 33 && !status[7]) $fatal(1, "first USER1 Update event was not traced");
       capture_user2_diagnostic(sampled);
       if (!sampled[4])
          $fatal(1, "async USER2 did not report SERV HOLD: got %02x", sampled[7:0]);
       scan_user1({1'b1, 8'h02, 24'd0}, sampled); // WRITE mode
       if (!status[5]) $fatal(1, "WRITE mode command not received");
-      if (status[7]) $fatal(1, "second USER1 Update event was not traced");
+      if (USER2_SCAN_WIDTH == 33 && status[7]) $fatal(1, "second USER1 Update event was not traced");
       scan_user1({1'b1, 8'h04, 24'd0}, sampled); // Exit WRITE mode; remain held.
       if (status[5]) $fatal(1, "HOLD did not clear WRITE mode");
-      if (!status[7]) $fatal(1, "third USER1 Update event was not traced");
+      if (USER2_SCAN_WIDTH == 33 && !status[7]) $fatal(1, "third USER1 Update event was not traced");
       scan_user1({1'b1, 8'h01, 24'd0}, sampled); // SET_ADDR 0
       scan_user1({1'b1, 8'h03, 24'd0}, sampled); // READ word 0
+      if (wb_adr !== 32'h00000000 ||
+          !dut.ram_controller.read_address_increment_pending)
+         $fatal(1, "READ ACK advanced the address before a Capture consumed word 0");
       scan_user1({1'b0, 32'd0}, sampled); // continuation returns word 0
       if (sampled[31:0] !== 32'hA55AC33C)
          $fatal(1, "word 0 mismatch: got %08x", sampled[31:0]);
+      if (wb_adr !== 32'h00000004 ||
+          !dut.ram_controller.read_address_increment_pending)
+         $fatal(1, "Capture did not consume word 0 and advance to word 1");
       scan_user1({1'b1, 8'h06, 24'd0}, sampled); // END returns word 1
       if (sampled[31:0] !== 32'h12345678)
          $fatal(1, "word 1 mismatch: got %08x", sampled[31:0]);
+      if (wb_adr !== 32'h00000008 ||
+          dut.ram_controller.read_address_increment_pending)
+         $fatal(1, "READ_DATA_END Capture did not consume word 1 exactly once");
       wait_idle();
       if (status[6]) $fatal(1, "READ mode was not cleared by END");
+
+      // Keep the write outstanding. A later RESUME frame must be dropped,
+      // preserve the write payload, and leave SERV held until ACK is released.
+      scan_user1({1'b1, 8'h01, 24'h000040}, sampled);
+      scan_user1({1'b1, 8'h02, 24'd0}, sampled);
+      ack_stall = 1'b1;
+      scan_user1({1'b0, 32'hC001CAFE}, sampled);
+      held_token = dut.scan_shift_user1;
+      if (!wb_cyc || wb_dat !== 32'hC001CAFE || wb_adr !== 32'h00000040)
+         $fatal(1, "delayed request was not active with expected data/address");
+      expect_drop = 1'b1;
+      scan_user1({1'b1, 8'h05, 24'd0}, sampled);
+      expect_drop = 1'b0;
+      if (!wb_cyc || wb_dat !== 32'hC001CAFE || wb_adr !== 32'h00000040)
+         $fatal(1, "busy scan changed the outstanding Wishbone request");
+      if (!hold || !status[0])
+         $fatal(1, "busy RESUME was not dropped with SERV held and OVERFLOW set");
+      ack_stall = 1'b0;
+      wait_idle();
+      if (ram.mem[16] !== 32'hC001CAFE)
+         $fatal(1, "held token was not committed after ACK release");
 
       $display("PASS jtag_user1_word_loader_sync_tb: TCK-edge scan sampling, HOLD, RAM continuation read");
       $finish;

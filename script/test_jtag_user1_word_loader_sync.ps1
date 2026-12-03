@@ -7,7 +7,9 @@ param(
     [ValidateSet(0, 1)]
     [int]$CaptureBefore = 0,
     [ValidateSet(0, 1, 2)]
-    [int]$DeassertMode = 0
+    [int]$DeassertMode = 0,
+    [ValidateSet(8, 33)]
+    [int]$User2ScanWidth = 33
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,9 +22,9 @@ $toolBinDir = Split-Path -Parent (Get-Command verilator -ErrorAction Stop).Sourc
 $verilator = Join-Path $toolBinDir 'verilator_bin.exe'
 $verilatorRoot = Join-Path (Split-Path -Parent $toolBinDir) 'share\verilator'
 $compiler = (Get-Command g++ -ErrorAction Stop).Source
-$rtl = @((Join-Path $repoRoot 'servant\servant_ram.v'),
-         (Join-Path $repoRoot 'servant\jtag_user1_word_loader_ram.v'),
-         (Join-Path $repoRoot 'servant\jtag_user1_word_loader_sync_ip.v'),
+$rtl = @((Join-Path $repoRoot '3party\servant\servant_ram.v'),
+         (Join-Path $repoRoot 'SRC\jtag_user1_word_loader_ram.v'),
+         (Join-Path $repoRoot 'SRC\jtag_user1_word_loader_sync_ip.v'),
          (Join-Path $repoRoot 'bench\jtag_user1_word_loader_sync_tb.v'))
 $mainCpp = Join-Path $obj 'main.cpp'
 $timeStub = Join-Path $obj 'time_stub.cpp'
@@ -37,7 +39,7 @@ Push-Location $repoRoot
 try {
     $savedErrorActionPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & $verilator --cc --timing --top-module jtag_user1_word_loader_sync_tb -Wno-fatal -Wno-TIMESCALEMOD --Mdir $obj @rtl 2>&1 | Tee-Object -FilePath $log -Append
+    & $verilator --cc --timing --top-module jtag_user1_word_loader_sync_tb "-GUSER2_SCAN_WIDTH=$User2ScanWidth" -Wno-fatal -Wno-TIMESCALEMOD --Mdir $obj @rtl 2>&1 | Tee-Object -FilePath $log -Append
     $ErrorActionPreference = $savedErrorActionPreference
     if ($LASTEXITCODE -ne 0) { throw "Verilator failed: $LASTEXITCODE" }
     @'

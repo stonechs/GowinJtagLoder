@@ -1,5 +1,14 @@
 # 已知失败与规避记录
 
+## 2026-12-01：独立副本样例位流 SRAM 校验失败
+
+- 位流：`build/handoff_sample_w1_rvc_27mhz/tangnano4k/impl/pnr/project.fs`，SHA-256 `BE641381C45ED66E9FB97E27628C5ADEE19A75A044C9692143E5C62825853E38`；配置 GW1NSR-LV4CQN48PC6/I5，SERV W=1、COMPRESS=1、CSR=0、27 MHz。
+- 使用 Programmer Operation 4（SRAM Program and Verify）、Gowin USB Cable(FT2CH) channel 0，2.5 MHz 首次执行和 0.5 MHz 重试均报告 `Verify Failed`。两次日志都返回 User Code=`0x0000AF79`；随后只读 Operation 0 得到 IDCODE=`0x0100981B`、相同 User Code。读回标识与本次目标位流一致，但不能替代完整 SRAM 校验通过。
+- `script/test_tangnano4k_jtag_word_loader_board.ps1` 在 Programmer 校验失败时按设计停止，因此没有执行 `blinky.bin` 下载或 SERV RAM 读回；未写 Flash。板上 RAM loader 功能尚未验证，当前配置 SRAM 的完整正确性也未确认。
+- 日志：`build/jtag_word_loader_cli_logs/board-program-20261201-091038.log`、`board-program-retry-20261201-0p5mhz.log`。
+- 根因及解决（2026-12-01）：生成目录的 `device.cfg` 为 `security_bit_enable=true`，`.fs` 标记 `SecurityBit: ON`。Gowin 文档规定此位打开后 SRAM 内容不可回读/校验。构建脚本现显式设置 `set_option -bit_security`，新增 `-SecurityBit` 参数并默认关闭；关闭后重新构建的位流 Operation 4 Verify success。随后 `examples/samples/blinky.bin`（44 字节、11 words）JTAG 下载及逐 word 读回通过，USER2 HOLD=`0x10`、WRITE=`0x30`、READBACK=`0x10`、RESUME=`0x00`，总用时 0.600 秒。日志：`build/jtag_word_loader_cli_logs/board-program-20261201-091641.log`、`board-load-20261201-091641.log`。未写 Flash。
+- 版本冒烟测试（2026-12-01）：新增 `script/test_tangnano4k_jtag_word_loader_smoke.py`，并接入板级测试 PowerShell 流程，在配置 SRAM 校验成功后立即运行。脚本备份并恢复 0x0000 与 0x3FF0 两段共 8 个 RAM word；覆盖 0、全 1、交替位、边界位数据，验证地址递增、USER2 状态、最高 word 地址 `0x3FFC` 和 SERV HOLD/RESUME。安全位关闭位流实际执行冒烟测试通过，耗时 1.010 秒；随后 44 字节 blinky 再次加载读回通过，用时 0.606 秒。完整日志：`build/jtag_word_loader_cli_logs/board-program-20261201-092514.log`、`board-smoke-20261201-092514.log`、`board-load-20261201-092514.log`。未写 Flash。
+
 ## 2026-11-29：HOLD/RESUME 后 Dhrystone 自检失败（根因已定位）
 
 - 范围：Tang Nano 4K、单核 `servant_jtag_ram_system`、`WITH_CSR=0`、16 KiB SERV RAM；Dhrystone 2.1 固件 20,000 次。板级 PLL 输出为 54 MHz；邮箱在 RAM `0x3FFC`。
@@ -128,7 +137,7 @@
 ## 2026-11-30：GW_JTAG 用户逻辑切换系统时钟同步采样（板级尚不稳定）
 
 - 设计假设：PLL 系统时钟 54 MHz，BL702/MPSSE TCK 设为 2.5 MHz，频率比 21.6:1。扫描移位、USER1/USER2 状态和 Wishbone 控制都由 `i_sys_clk` 驱动；外部 TCK/TDI/Capture/Update/USER 选择信号经双触发器同步，TCK 上升沿只作系统时钟使能。需要保证 TCK 每个半周期内有足够系统时钟采样。
-- 实现：新增 `servant/jtag_user1_word_loader_sync_ip.v`。Capture/Update qualifier 可能在 TAP 状态转换后作为状态电平出现，因此独立检测 qualifier 同步沿，TCK 上升只推进移位。
+- 实现：新增 `SRC/jtag_user1_word_loader_sync_ip.v`。Capture/Update qualifier 可能在 TAP 状态转换后作为状态电平出现，因此独立检测 qualifier 同步沿，TCK 上升只推进移位。
 - 仿真：Verilator 5.055 devel，系统时钟 55.56 MHz、异步 TCK 2.5 MHz；`script/test_jtag_user1_word_loader_sync.ps1` 通过，覆盖 HOLD、WRITE mode、地址设置、连续读和 READ_DATA_END。仿真台模拟 TAP 状态转换后 qualifier 才变化，但没有 Gowin GW_JTAG 硬核模型。
 - 综合：Gowin Education V1.9.11.03 P&R/位流通过；资源 765 LUT、43 ALU、447 FF、9/10 BSRAM。P&R 仍报告 TA1132：`tck_pad_i` 被视为时钟但未创建时钟，不能视作 TCK 时序签核。诊断位流 SHA-256 `1D18A3237D85834AD4962993EC9B8CD583F096CA469F060875C07EF3E5F5C676`，路径 `build/serv_gw_jtag_word_loader_rvc_w1_tcksync_eventfix_explicit_end_20261130/tangnano4k/impl/pnr/project.fs`。
 - 板测 A：SRAM Program and Verify 成功。USER2 初值 `0x00`，HOLD 后 `0x10`，READ 后 `0x50`；continuation 与 READ_DATA_END 扫描读回 RAM 初始化字 `0x40000537`、`0x00050513`。但此轮 WRITE mode 未置位，READ_DATA_END 后 READ_MODE 未清（仍为 `0x50`）。日志 `build/jtag_word_loader_cli_logs/read-mode-check-tcksync-eventfix-20261130.log`。
@@ -287,3 +296,36 @@
 - 最终实板：`script/read_tangnano4k_jtag_shift_count.py --channel 0 --repeat 10` 返回 PASS，计数 10/10 为 33，HOLD 位始终有效；状态字 `0x10/0x90` 的 bit7 是 Update trace 翻转。`script/check_tangnano4k_read_mode.py` 返回 PASS，READ/END 进入并退出，初始化 RAM 前两字 `0x40000537`、`0x00050513` 正确。`script/probe_tangnano4k_word_write_read.py` 在 SERV HOLD 下写片内 RAM `0x3FF0=0xA55AC33C`、`0x3FF4=0x12345678`，逐字回读一致，错误状态位为 0，结束仍 HOLD。日志依次为 `build/jtag_shift_count_logs/read-count-20261130-215929-125046.log`、`build/jtag_word_loader_cli_logs/read-mode-check-20261130-215934.log`、`write-read-probe-20261130-220050-540476.log`。未写 Flash。
 - 时序限制：最终构建目录 `build/serv_gw_jtag_word_loader_user2_aligned_27mhz_20261130/tangnano4k/` 的系统时钟约束为 27 MHz，报告 Actual Fmax 44.454 MHz；STA 仍报 2 个 setup 和 82 个 hold 违例，最差 setup -5.227 ns 属于 TCK→系统时钟同步器跨域路径。TCK 端口还有 TA1132 未建时钟警告；不能称为完整时序签核。此前 54 MHz 首事件候选 Actual Fmax 49.713 MHz，故正式实板复测改用 27 MHz。最终位流板测通过只能证明当前板卡/频率下这些功能，尚未证明 54 MHz 或全 16 KiB、5 秒目标。
 - 完整 CLI 板测补充：由当前构建的 `blinky.hex` 前 11 个 32 位字按 little-endian 生成 44 字节 `.bin`，`script/tangnano4k_jtag_word_loader.py` 对 11 个 word 完成写入、逐字读回和 RESUME，用时 0.617 秒，日志 `build/jtag_word_loader_cli_logs/load-20261130-220321.log`。再将同一 44 字节后补零到 16384 字节，CLI 对 4096 个 word 逐字回读全部匹配，`TOTAL_SECONDS=1.524`，达到 5 秒目标；HOLD/WRITE/READBACK/RESUME 状态无错误，最终 CPU 已恢复运行。日志 `build/jtag_word_loader_cli_logs/load-20261130-220408.log`，输入在忽略的 `build/jtag_word_loader_cli_logs/blinky_16k_from_verified_hex.bin`。这项补充完成了当前 27 MHz 位流的 16 KiB 功能和时间验收，但不消除上条所列 TCK 跨域 STA 警告，也不等同于 54 MHz 验证。未重新配置 FPGA、未写 Flash。
+
+## 2026-12-01：USER1 同步路径缓存移除后 Verilator 扫描 token 对齐未通过
+
+- `script/test_jtag_user1_word_loader_sync.ps1` 在 USER2 宽度 8 和 33 的运行中，先报 Update-DR 后 `last_sample_pending` 未清零；增加 Update 收尾处理后，继续报期望 token `0x104000000`、接收 token `0x102000000`。扫描 token 与 Capture/Shift 边界相差一位的问题未定位，因此该测试不能作为读回优化通过的证据。
+- 同一最终 RTL 下，RAM controller 12/16 位定向测试和通用 USER1 TDO CDC/连续读回/END 测试通过；Gowin 27 MHz P&R/位流生成通过。层级 RAM controller FF 53→21。由于同步系统端到端仿真未通过，本次未将该位流上板。
+- 最终候选位流位于 `build/read_cache_final27/tangnano4k/impl/pnr/project.fs`，SHA-256 `71DF4C7BB5B6692CA143628972CEAAC00155FC72440E7AE25458A105933549DA`。本记录只确认仿真现象，不推断真实板级协议必然存在相同偏移。
+
+## 2026-12-01：USER1 同步路径缓存移除后扫描 token 对齐未通过（已定位并修复）
+
+- 初始复现：USER2 宽度 8 和 33 的同步测试报期望 token `0x104000000`、接收 token `0x102000000`。逐 TCK/系统时钟事件追踪发现 Shift 收尾/Exit1-DR 到 Update-DR 边界上升事件到达时，`scan_phase` 仍为 `SCAN_SHIFT`，而 `capture_shift_sync_sys=0`、`update_sync_sys=1`；旧移位条件仍推进扫描寄存器。随后新增的 Update-DR pending 收尾把该帧提交，错误变成可见 token。优化前标签也有同一未门控条件，故不能归咎于 RAM 缓存移除；优化前标签自带 bench 的同一收尾时序复现为另一种失败：`last_sample_pending=1`、扫描寄存器 `0x002000000`、mailbox 为 0，帧未提交；pending 收尾修复后才显现为 `0x102000000`。这解释了仿真旧版为何没显示该错误 token，但旧实板运行是否经历相同 qualifier 时序仍未验证。Capture/Shift 有效期间的首个上升沿是正常 TDO 推进，不应跳过。
+- 修复：仅当 `scan_phase==SCAN_SHIFT && capture_shift_sync_sys && !update_sync_sys` 时推进 USER1 扫描寄存器；另保留 Update-DR 最终 TDI 收尾处理。USER2 宽度 8/33 重新运行均通过，token `0x104000000` 原样接收。
+- RAM 读回缓存移除也揭示地址时序问题：SERV RAM 输出在 CYC 空闲时仍随地址自由运行，ACK 时立即递增会让下一次 Capture 看到下一个 word。按用户要求不增加输出保持；读 ACK 只置 pending，下一次被接受的 Capture 先采旧地址输出、同拍启动地址递增。同步连续读回断言通过。
+- 最终重新构建的 27 MHz 位流位于 `build/capture_increment_final27/tangnano4k/impl/pnr/project.fs`，SHA-256 `C9DF0D3B3ABCEC66B1261066F330A0B3597A7BE01F7C9349CC2AC736F012B20F`；P&R 通过，整机 358 FF/741 LUT/9 BSRAM。最终位流尚未上板，不能将仿真和 P&R 当作板级验证。
+
+## 2026-12-01：USER1 最后一位 qualifier 提前撤销反例与修正
+
+- 原门控要求 `capture_shift_sync_sys=1` 才推进扫描寄存器。`deassert_mode=1` 在最后有效 TCK 上升沿后 1 ns 撤销 qualifier，USER2 8/33 均把 HOLD token `0x104000000` 收成 `0x108000000`，说明最后必要右移被漏掉。主机脚本中第 33 位通过 `0x6B` 在 TMS=1 的最后移位时钟发出；Update 在其后，没有早发。
+- 修订为 `tck_rise_sys && scan_phase==SCAN_SHIFT && user1_sync_sys && !update_sync_sys`。USER2 8/33 的 `deassert_mode=0` 与 `1` 完整同步仿真均通过，token 和连续读回正确。`deassert_mode=2` 把 qualifier 保持到 Exit1→Update 上升沿后 1 ns；8/33 的 token 显示正确但 HOLD 未执行。缺少 GW_JTAG 实际 qualifier 延时波形，暂列未解决的接口时序边界，不能仅凭 bench 注释判定真实硬件是否应支持。
+- Gowin 默认 27 MHz P&R 成功：整机 358 FF、711 LUT、38 ALU、9/10 BSRAM；jtag_loader 层级 100 FF、133 LUT。位流 `build/last_bit_gate_final27/tangnano4k/impl/pnr/project.fs`，SHA-256 `29EBB7EAE7C48A27BCF2E6E71D0D381357FEED105073956B0604894FD6774D43`。该位流随后完成实板 SRAM Program/Verify、8 word 冒烟、16 KiB/4096 word 逐字读回，均通过；日志 `build/jtag_word_loader_cli_logs/board-{program,smoke,load}-20261201-125406.log`。未写 Flash。
+
+## 2026-12-01：最后下降事件未完成末位是本地状态滞留的根因
+
+- 最后有效 TCK 下降事件时，仿真记录为 `scan_phase=SCAN_SHIFT`、`capture_shift_sync_sys=0`、旧 `last_sample_pending=0`。旧 RTL 同拍置 pending，却只按旧 pending 值决定是否接收末位，故漏掉这次下降事件，下一次上升事件仍处于本地 SHIFT。Update 不是测试脚本提前发出的；主机第 33 位在 TMS=1 的移位时钟发出后才进入 Exit1→Update。
+- 已撤销此前 `!update_sync_sys` 与 Capture/Shift qualifier 两种移位门控实验。当前 TCK 上升移位条件恢复原式，最终 TDI 在第一个 qualifier 已撤销的下降事件写入，状态转 `SCAN_COMPLETE`；Update 只提交完成帧。
+- USER2 8/33 的 qualifier 默认及提前撤销仿真均 PASS。延迟撤销至 Exit1→Update 之后的 `deassert_mode=2` 失败，`0x104000000→0x082000000`，真实 GW_JTAG 信号时序是否覆盖该情形尚未确认。
+- 最终 27 MHz 位流 `build/final_fall_complete27/tangnano4k/impl/pnr/project.fs` SHA-256 `C998741B76DA8F6C9B51C674FB84C46973FE8B2BB06657C0673F81EEE373232B`，P&R 358 FF/727 LUT/9 BSRAM；实板 SRAM 校验、8 word 冒烟、16 KiB/4096 word 读回均通过。日志 `build/jtag_word_loader_cli_logs/board-{program,smoke,load}-20261201-130238.log`，未写 Flash。
+
+## 2026-12-01：删除冗余的 USER1 末位 pending 标志
+
+- 当前 `SCAN_SHIFT` 在第一个 qualifier 已撤销的 TCK 下降事件直接接收最终位并进入 `SCAN_COMPLETE`，因此 `last_sample_pending` 重复表达同一条件；已删除该寄存器及其 testbench 引用。用户指出置 pending 时不应依赖 `!update_sync_sys`；此置位逻辑已随标志一起删除，TCK 上升移位条件不含 Update 或 qualifier 门控。
+- USER2 8/33 × qualifier 默认/提前撤销四组同步仿真 PASS。延迟撤销 `deassert_mode=2` 失败，真实 GW_JTAG 输出是否覆盖这种时序尚待测量。
+- 27 MHz P&R：loader 99 FF/129 LUT，整机 357 FF/749 LUT/9 BSRAM；相对保留标志的上一构建减少 1 FF。位流 SHA-256 `DB79E0D1BA0B227DE5C0900C25E0C9F043D77F4EEDC6F3726BB1EA37A660912A`。实板 SRAM Verify、8 word 冒烟、16 KiB/4096 word 逐字读回通过；日志 `build/jtag_word_loader_cli_logs/board-{program,smoke,load}-20261201-135215.log`，未写 Flash。
+- 2026-12-01 用户对 mode 2 的接口约束更正：该模式人为把 Capture/Shift qualifier 保持到 Exit1-DR→Update-DR 上升沿之后，真实 GW_JTAG 不会产生这一时序。此前将 mode 2 视为待支持硬件边界、并为其尝试 Update/qualifier 移位门控，是错误的测试目标；门控已撤销。mode 2 仅保留为故障注入，不计入功能验收。

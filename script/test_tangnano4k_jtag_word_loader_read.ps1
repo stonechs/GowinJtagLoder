@@ -10,9 +10,9 @@ $toolBinDir = Split-Path -Parent (Get-Command verilator -ErrorAction Stop).Sourc
 $verilator = Join-Path $toolBinDir 'verilator_bin.exe'
 $verilatorRoot = Join-Path (Split-Path -Parent $toolBinDir) 'share\verilator'
 $compiler = (Get-Command g++ -ErrorAction Stop).Source
-$rtl = @((Join-Path $repoRoot 'servant\servant_ram.v'),
-         (Join-Path $repoRoot 'servant\jtag_user1_word_loader_core.v'),
-         (Join-Path $repoRoot 'servant\jtag_user1_word_loader_ram.v'),
+$rtl = @((Join-Path $repoRoot '3party\servant\servant_ram.v'),
+         (Join-Path $repoRoot 'SRC\Async\jtag_user1_word_loader_core.v'),
+         (Join-Path $repoRoot 'SRC\jtag_user1_word_loader_ram.v'),
          (Join-Path $repoRoot 'bench\jtag_user1_word_loader_read_tb.v'))
 $mainCpp = Join-Path $obj 'main.cpp'
 $timeStub = Join-Path $obj 'time_stub.cpp'

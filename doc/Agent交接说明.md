@@ -17,9 +17,9 @@
 
 ## 设计基线
 
-- 通用 RTL：`servant/jtag_user1_word_loader_core.v`、`jtag_user1_word_loader_ram.v`、`jtag_user1_word_loader_ip.v`。
-- Gowin 前端：`servant/gw_jtag_user1_word_loader.v`，连接 `GW_JTAG` USER1/USER2；Tang Nano 4K/SERV 顶层是 `servant/servant_tangnano4k_word_loader.v`，共享 RAM 系统在 `servant/servant_jtag_ram_system.v`。
-- 系统时钟采样实现：`servant/jtag_user1_word_loader_sync_ip.v`。当前优化移除了扫描计数器，使用 `last_sample_pending` 接收末位；修改时注意 Capture/Shift qualifier 与最后一位的时序。
+- 通用 RTL：`SRC/Async/jtag_user1_word_loader_core.v`、`SRC/jtag_user1_word_loader_ram.v`、`SRC/Async/jtag_user1_word_loader_ip.v`。
+- Gowin 前端：`SRC/gw_jtag_user1_word_loader.v`，连接 `GW_JTAG` USER1/USER2；Tang Nano 4K/SERV 顶层是 `SRC/servant_tangnano4k_word_loader.v`，共享 RAM 系统在 `SRC/servant_jtag_ram_system.v`。
+- 系统时钟采样实现：`SRC/jtag_user1_word_loader_sync_ip.v`。当前优化移除了扫描计数器，使用 `last_sample_pending` 接收末位；修改时注意 Capture/Shift qualifier 与最后一位的时序。
 - PHY 无关例子：`examples/jtag_user1_word_loader_ip_example.v`。通用 IP 不含 TAP、I/O、电平转换、RAM 或仲裁逻辑。
 - 协议：独立 33-bit LSB-first USER1 scan；bit 32 标记控制/数据，控制字 opcode 在 `[31:24]`，24-bit byte address 在 `[23:0]`。命令为 `SET_ADDR=1`、`WRITE=2`、`READ=3`、`HOLD_SERV=4`、`RESUME_SERV=5`、`READ_DATA_END=6`。USER2 返回 8-bit 状态。详细字段和读写时序以接口说明书为准。
 - PC 程序：`script/tangnano4k_jtag_word_loader.py`；依赖 `tangnano4k_d2xx_user1_scan.py`、`tangnano4k_gpio_jtag_loopback.py`。其 MPSSE 命令适配 Tang Nano 4K 板载 BL702，不可默认适用于普通 FTDI 或其他板。
@@ -49,5 +49,5 @@ python .\script\test_tangnano4k_jtag_word_loader_cli.py
 
 - 将新的可复现问题和结论写入 `doc/known_failures.md`；长期状态写入 `doc/project_status.md`；架构接口改变时同步更新接口说明和样例。
 - RTL 改动先跑定向仿真，再按目标检查 Gowin 综合/P&R 与实板，分别报告结果。
-- 版本由本项目根目录 `VERSION` 管理。完成版本改动时依 `AGENTS.md` 更新 patch、仅本地提交、打 `vX.Y.Z` tag，并在 `dist/vX.Y.Z/` 保存排除 `build/`、`.git/` 和嵌套 `dist/` 的源码 ZIP、SHA-256、简短发布说明；不 push。
+- 版本由本项目根目录 `VERSION` 管理。完成版本改动时依 `AGENTS.md` 更新 patch、仅本地提交、打 `vX.Y.Z` tag，并在 `release/vX.Y.Z/` 保存排除 `build/`、`.git/` 和嵌套 `release/` 的源码 ZIP、SHA-256、简短发布说明；`release/` 不入 Git；不 push。
 - 当前交接基线：版本 v0.0.2；初始源码提交 `229f9ce`、初始归档提交 `f6ccff6`、tag `v0.0.1`。后续提交与归档以 Git 实际状态为准。

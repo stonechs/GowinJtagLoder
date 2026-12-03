@@ -8,15 +8,15 @@
 
 | 文件 | 职责 | 是否依赖 Gowin 原语 |
 |---|---|---|
-| `servant/jtag_user1_word_loader_core.v` | USER1/USER2 扫描寄存器、TCK 与系统时钟间单 token 握手、命令模式和状态 | 否 |
-| `servant/jtag_user1_word_loader_ram.v` | 解码 token、24-bit byte 地址、32-bit RAM Wishbone-like 读写、地址累加及错误输出 | 否 |
-| `servant/jtag_user1_word_loader_ip.v` | 将扫描 core 与 RAM controller 合成一个可复用模块 | 否 |
-| `servant/gw_jtag_user1_word_loader.v` | `GW_JTAG` TAP 与通用 IP 的 Gowin 适配层，含当前板测用的 8 级 TCK LUT 延迟 | 是 |
-| `servant/servant_tangnano4k_word_loader.v` | Tang Nano 4K 示例集成：时钟/复位、SERV hold、RAM 共享和 Gowin 适配 | 是 |
+| `SRC/Async/jtag_user1_word_loader_core.v` | USER1/USER2 扫描寄存器、TCK 与系统时钟间单 token 握手、命令模式和状态 | 否 |
+| `SRC/jtag_user1_word_loader_ram.v` | 解码 token、24-bit byte 地址、32-bit RAM Wishbone-like 读写、地址累加及错误输出 | 否 |
+| `SRC/Async/jtag_user1_word_loader_ip.v` | 将扫描 core 与 RAM controller 合成一个可复用模块 | 否 |
+| `SRC/gw_jtag_user1_word_loader.v` | `GW_JTAG` TAP 与通用 IP 的 Gowin 适配层，含当前板测用的 8 级 TCK LUT 延迟 | 是 |
+| `SRC/servant_tangnano4k_word_loader.v` | Tang Nano 4K 示例集成：时钟/复位、SERV hold、RAM 共享和 Gowin 适配 | 是 |
 | `examples/jtag_user1_word_loader_ip_example.v` | 无厂商依赖的最小封装示例：TAP、RAM master 和 SERV reset 接线 | 否 |
 | `script/tangnano4k_jtag_word_loader.py` | FTDI D2XX/MPSSE 主机端 `.bin` 加载、读回比较及状态检查 | 否（主机运行需 D2XX） |
 
-通用逻辑的 FuseSoC core 是根目录 `jtag_user1_word_loader.core`，top 为 `jtag_user1_word_loader_ip`。Gowin 板级工程仍由 `servant.core` 的 `tangnano4k_word_loader` target 生成。
+通用逻辑的 FuseSoC core 是根目录 `jtag_user1_word_loader.core`，top 为 `jtag_user1_word_loader_ip`。Gowin 板级工程仍由 `3party/servant.core` 的 `tangnano4k_word_loader` target 生成。
 
 ## 2. 通用 RTL 接口
 
@@ -95,7 +95,7 @@ jtag_user1_word_loader_ip #(.MEM_BYTES(16384)) loader (
 assign serv_reset = sys_rst | serv_hold;
 ```
 
-当 `serv_hold=1` 时，RAM mux/仲裁器选择 `loader_*` 请求；否则选择 SERV 请求。更完整的 Tang Nano 4K 示例（包括 Gowin PHY、RAM 和 SERV）见 [`servant/servant_tangnano4k_word_loader.v`](../servant/servant_tangnano4k_word_loader.v)。
+当 `serv_hold=1` 时，RAM mux/仲裁器选择 `loader_*` 请求；否则选择 SERV 请求。更完整的 Tang Nano 4K 示例（包括 Gowin PHY、RAM 和 SERV）见 [`SRC/servant_tangnano4k_word_loader.v`](../SRC/servant_tangnano4k_word_loader.v)。
 
 ## 3. 33-bit 协议
 
@@ -178,7 +178,7 @@ python script/tangnano4k_jtag_word_loader.py --help
 
 ## 7. 验证记录
 
-- Icarus Verilog：`iverilog -g2012 -s jtag_user1_word_loader_ip servant/jtag_user1_word_loader_core.v servant/jtag_user1_word_loader_ram.v servant/jtag_user1_word_loader_ip.v` elaboration 通过。
+- Icarus Verilog：`iverilog -g2012 -s jtag_user1_word_loader_ip SRC/Async/jtag_user1_word_loader_core.v SRC/jtag_user1_word_loader_ram.v SRC/Async/jtag_user1_word_loader_ip.v` elaboration 通过。
 - 集成仿真：`script/test_tangnano4k_jtag_word_loader_system.ps1 -OutputDir build/jtag_ip_api_system_sim -ServWidth 4` 通过；Verilator 5.055 devel、WinLibs G++ 16.2.0。
 - CLI 离线检查：`python script/test_tangnano4k_jtag_word_loader_cli.py`（5/5 通过）和 `python script/tangnano4k_jtag_word_loader.py --help` 通过。
 - FuseSoC：`fusesoc core-info stonechs:serv:jtag_user1_word_loader:0.1.0` 能识别 core 元数据。该 core 不指定厂商 flow/tool，故不能单独生成位流。

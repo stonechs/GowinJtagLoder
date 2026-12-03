@@ -7,9 +7,9 @@ license: ISC
 filesets:
   rtl:
     files:
-      - servant/jtag_user1_word_loader_core.v
-      - servant/jtag_user1_word_loader_ram.v
-      - servant/jtag_user1_word_loader_ip.v
+      - SRC/Async/jtag_user1_word_loader_core.v
+      - SRC/jtag_user1_word_loader_ram.v
+      - SRC/Async/jtag_user1_word_loader_ip.v
     file_type: verilogSource
 
 targets:

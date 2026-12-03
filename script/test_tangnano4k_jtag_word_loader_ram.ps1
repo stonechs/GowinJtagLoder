@@ -1,5 +1,9 @@
 [CmdletBinding()]
-param([string]$OutputDir = 'build\jtag_word_loader_stage2')
+param(
+    [string]$OutputDir = 'build\jtag_word_loader_stage2',
+    [ValidateSet(12, 16)]
+    [int]$WordAddrWidth = 16
+)
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -9,8 +13,8 @@ $log = Join-Path $out 'test.log'
 $verilator = Join-Path (Split-Path -Parent (Get-Command verilator -ErrorAction Stop).Source) 'verilator_bin.exe'
 $verilatorRoot = Join-Path (Split-Path -Parent (Split-Path -Parent $verilator)) 'share\verilator'
 $compiler = (Get-Command g++ -ErrorAction Stop).Source
-$rtl = Join-Path $repoRoot 'servant\jtag_user1_word_loader_ram.v'
-$ramRtl = Join-Path $repoRoot 'servant\servant_ram.v'
+$rtl = Join-Path $repoRoot 'SRC\jtag_user1_word_loader_ram.v'
+$ramRtl = Join-Path $repoRoot '3party\servant\servant_ram.v'
 $tb = Join-Path $repoRoot 'bench\jtag_user1_word_loader_ram_tb.v'
 $mainCpp = Join-Path $obj 'main.cpp'
 $timeStub = Join-Path $obj 'time_stub.cpp'
@@ -23,7 +27,7 @@ New-Item -ItemType Directory -Path $obj -Force | Out-Null
 
 Push-Location $repoRoot
 try {
-    & $verilator --cc --timing --top-module jtag_user1_word_loader_ram_tb -Wno-fatal -Wno-TIMESCALEMOD --Mdir $obj $ramRtl $rtl $tb 2>&1 | Tee-Object -FilePath $log -Append
+    & $verilator --cc --timing --top-module jtag_user1_word_loader_ram_tb "-GWORD_ADDR_WIDTH=$WordAddrWidth" -Wno-fatal -Wno-TIMESCALEMOD --Mdir $obj $ramRtl $rtl $tb 2>&1 | Tee-Object -FilePath $log -Append
     if ($LASTEXITCODE -ne 0) { throw "Verilator failed: $LASTEXITCODE" }
     @'
 #include "Vjtag_user1_word_loader_ram_tb.h"
