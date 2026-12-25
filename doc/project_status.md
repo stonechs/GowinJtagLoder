@@ -65,3 +65,9 @@
 基于 v0.0.5（`d08582b`）分离 USER1 移位与末位采样，直接在同步 Update 下降事件提交，精简 BUSY 和只读 USER2，修复等待 ACK 时 Capture 覆盖旧请求的问题。保留全部输入两级同步和 33 位调试。详见 [修改与验证说明](JTAG同步桥精简功能点详细修改说明书.md)。
 
 同配置下同步桥 69 LUT、62 FF，含 RAM 控制器 122 LUT、84 FF。整机 P&R 557 LUT、62 ALU、353 FF、9 BSRAM。系统时钟 Fmax 47.640 MHz，满足 27 MHz 目标。8/33 位定向 Verilator、148 个合法边界组合、CLI 5/5 和 Gowin 构建均通过。交付件在本地 `release/v0.0.6/`。下一步可在获得板级授权后验证 SRAM、TDO 和完整 16 KiB 回读。尚未上板或推送。
+
+### v0.0.6 单板验证
+
+2026-12-25 使用 `release/v0.0.6/project.fs`（SHA-256 `6AFA43EF7E86EA5A82BC49299DBA36EAA20B38914CCB7684A7B81073206E6E64`）在 Tang Nano 4K 上执行 SRAM Program and Verify，校验成功。USER1/USER2 冒烟覆盖 8 words（含 `0x0000`、`0x3FFC`），原值恢复成功，耗时 1.847 秒。随后 16 KiB/4096 words 写入及逐字节读回一致，加载流程耗时 1.589 秒。HOLD/WRITE/READBACK/RESUME 状态为 `0x10/0x30/0x10/0x00`。
+
+日志在 `build/jtag_word_loader_cli_logs/board-{program,smoke,load}-20261225-050702.log`。只写配置 SRAM 和 SERV RAM，未写 Flash。完整 16 KiB 测试覆盖了 SERV RAM，测试图样留在 RAM 中且 SERV 已恢复运行。物理 TCK 频率和 TDO 裕量未用仪器测量。板测通过，未推送。
