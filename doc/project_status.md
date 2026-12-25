@@ -75,3 +75,9 @@
 ## v0.0.7 输入一级采样
 
 六路输入改为一级采样，保留 TCK 边沿历史寄存器。同步桥 69 LUT、56 FF，比 v0.0.6 减少 6 FF。整机 P&R 557 LUT、62 ALU、347 FF、9 BSRAM，系统时钟 Fmax 48.247 MHz。定向仿真、148 个边界组合、CLI 5/5 和 Gowin 构建通过。一级采样增加亚稳态风险，尚未上板。详见 [详细说明](JTAG输入一级采样功能点详细修改说明书.md)。
+
+### v0.0.7 单板验证
+
+2026-12-25 使用 `release/v0.0.7/project.fs`（SHA-256 `899CDA2EE6A85F7930DCB6794F0346B9909891DBEA22F6B717CA9596EA3EED02`）完成 Tang Nano 4K SRAM Program and Verify。USER1/USER2 8 words 冒烟及原值恢复通过，耗时 0.997 秒。16 KiB/4096 words 写入和逐字节读回一致，加载流程耗时 1.454 秒，SERV RESUME 状态为 `0x00`。
+
+日志为 `build/jtag_word_loader_cli_logs/board-{program,smoke,load}-20261225-052312.log`。未写 Flash。完整测试覆盖 SERV RAM，测试图样留在 RAM 中。标称 TCK 1 MHz，物理频率及亚稳态未测量。此次功能测试不能证明一级采样的长期可靠性。
