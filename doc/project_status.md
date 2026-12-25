@@ -81,3 +81,9 @@
 2026-12-25 使用 `release/v0.0.7/project.fs`（SHA-256 `899CDA2EE6A85F7930DCB6794F0346B9909891DBEA22F6B717CA9596EA3EED02`）完成 Tang Nano 4K SRAM Program and Verify。USER1/USER2 8 words 冒烟及原值恢复通过，耗时 0.997 秒。16 KiB/4096 words 写入和逐字节读回一致，加载流程耗时 1.454 秒，SERV RESUME 状态为 `0x00`。
 
 日志为 `build/jtag_word_loader_cli_logs/board-{program,smoke,load}-20261225-052312.log`。未写 Flash。完整测试覆盖 SERV RAM，测试图样留在 RAM 中。标称 TCK 1 MHz，物理频率及亚稳态未测量。此次功能测试不能证明一级采样的长期可靠性。
+
+### v0.0.7 压力测试
+
+同一位流、标称 1 MHz TCK，运行 10 轮全 RAM 压力测试。全零、全一、交替位、地址图样、固定种子随机图样各 10 次，50/50 写入和读回匹配，共校验 800 KiB（204800 words）。末字边界检查 10/10 通过。每次全量写读平均 1.071 秒，范围 1.027～1.448 秒。USER2 状态检查均通过。
+
+日志位于 `build/jtag_word_loader_stress/v007_10rounds/`。脚本结束后 SERV 保持 HOLD，RAM 留有测试数据。未写 Flash。此测试未测量物理 TCK 或亚稳态。
