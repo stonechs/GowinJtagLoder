@@ -329,3 +329,11 @@
 - USER2 8/33 × qualifier 默认/提前撤销四组同步仿真 PASS。延迟撤销 `deassert_mode=2` 失败，真实 GW_JTAG 输出是否覆盖这种时序尚待测量。
 - 27 MHz P&R：loader 99 FF/129 LUT，整机 357 FF/749 LUT/9 BSRAM；相对保留标志的上一构建减少 1 FF。位流 SHA-256 `DB79E0D1BA0B227DE5C0900C25E0C9F043D77F4EEDC6F3726BB1EA37A660912A`。实板 SRAM Verify、8 word 冒烟、16 KiB/4096 word 逐字读回通过；日志 `build/jtag_word_loader_cli_logs/board-{program,smoke,load}-20261201-135215.log`，未写 Flash。
 - 2026-12-01 用户对 mode 2 的接口约束更正：该模式人为把 Capture/Shift qualifier 保持到 Exit1-DR→Update-DR 上升沿之后，真实 GW_JTAG 不会产生这一时序。此前将 mode 2 视为待支持硬件边界、并为其尝试 Update/qualifier 移位门控，是错误的测试目标；门控已撤销。mode 2 仅保留为故障注入，不计入功能验收。
+
+## 2026-12-25 忙时 USER1 Capture 覆盖未完成写请求
+
+在 v0.0.5（`d08582b`）的同步 RTL 上，令 ACK 停顿期间读口固定为 `0x13579BDF`。向地址 `0x40` 发出写数据 `0xC001CAFE`，再发送 RESUME。原版在仿真时间 404.622 µs 触发 `pending write changed before ACK: addr=00000040 data=13579bdf`，见本地 `build/v006_pre.log`。旧测试使用的 SERV RAM 在等待期回显写数据，掩盖了覆盖。
+
+最小复现可在 v0.0.5 原测试中仅把 DUT 的 `.i_wb_rdt(wb_rdt)` 改成 `.i_wb_rdt(ack_stall ? 32'h13579BDF : wb_rdt)`，然后运行 `script/test_jtag_user1_word_loader_sync.ps1 -User2ScanWidth 8`。原有的帧末 token 稳定性检查即可报错。上述更早的逐拍报错来自新增的等待期断言。
+
+原版在空闲状态看到 Capture 就反复装入读口，直到首个同步 TCK 下降事件才检查占用。此时写数据已经改变，若 ACK 在这段时间到达还可能接纳原本应丢弃的帧。v0.0.6 在首次识别到忙时 Capture 就禁止装载、置 OVERFLOW 并进入 DROP，保持至 Update 或退出 USER1。回归覆盖读口异值、ACK 跨越整帧以及首个下降沿前释放 ACK 三种条件。

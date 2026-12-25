@@ -27,12 +27,10 @@ module jtag_user1_word_loader_sync_ip
    output wire o_serv_hold,
    output wire [7:0] o_status);
 
-   localparam [7:0] OP_SET_ADDR      = 8'h01;
    localparam [7:0] OP_WRITE         = 8'h02;
    localparam [7:0] OP_READ          = 8'h03;
    localparam [7:0] OP_HOLD_SERV     = 8'h04;
    localparam [7:0] OP_RESUME_SERV   = 8'h05;
-   localparam [7:0] OP_READ_DATA_END = 8'h06;
 
    // 每根 GW_JTAG 输出分别用两级寄存器同步到系统时钟域。
    reg tck_meta_sys = 1'b0;
@@ -52,13 +50,11 @@ module jtag_user1_word_loader_sync_ip
    // USER1 共用一个 33 位寄存器：上升事件后右移以准备下一位 TDO，
    // 下降事件只把已稳定的 TDI 写入最高位。两种事件不会同时发生。
    reg [32:0] scan_shift_user1 = 33'd0;
-   // USER2 shares the system-clock TCK, TDI and Capture/Shift samplers.
+   // USER2 is a read-only snapshot. Zero fill trims constant padding bits.
    reg user2_meta_sys = 1'b0;
    reg user2_sync_sys = 1'b0;
    reg user2_active_sys = 1'b0;
    reg [USER2_SCAN_WIDTH-1:0] scan_shift_user2_sys = {USER2_SCAN_WIDTH{1'b0}};
-   reg token_valid = 1'b0;
-   reg token_busy = 1'b0;
    reg serv_hold = 1'b0;
    reg write_mode = 1'b0;
    reg read_mode = 1'b0;
@@ -69,9 +65,7 @@ module jtag_user1_word_loader_sync_ip
 
    wire tck_fall_sys = !tck_sync_sys && tck_prev_sys;
    wire tck_rise_sys = tck_sync_sys && !tck_prev_sys;
-   wire read_capture_start = tck_fall_sys && scan_phase == SCAN_IDLE &&
-                             user1_sync_sys && capture_shift_sync_sys &&
-                             !update_sync_sys && !token_busy;
+   wire user2_scan = user2_sync_sys && capture_shift_sync_sys;
    wire [32:0] user2_capture_word = DEBUG_TRACE ?
       {scan_shift_user1[32:8], o_status} : {25'd0, o_status};
    wire [31:0] read_data;
@@ -79,6 +73,17 @@ module jtag_user1_word_loader_sync_ip
    wire address_error_set;
    wire wb_error_set;
    wire overflow_set;
+   // All terms are registered in i_sys_clk. Consume the completed frame on
+   // this falling event; the RAM controller holds longer requests pending.
+   wire token_valid = tck_fall_sys && user1_sync_sys && update_sync_sys &&
+                      scan_phase == SCAN_COMPLETE;
+   // Keep BUSY through error publication as well as the command and bus cycle.
+   wire token_busy = token_valid || data_busy || address_error_set || wb_error_set || overflow_set;
+   wire user1_capture = scan_phase == SCAN_IDLE && user1_sync_sys &&
+                        capture_shift_sync_sys && !update_sync_sys;
+   wire load_read_data = user1_capture && !token_busy;
+   wire read_capture_start = tck_fall_sys && load_read_data;
+   wire user1_shifting = scan_phase == SCAN_SHIFT && user1_sync_sys;
 
    // The TAP samples user TDO on the falling edge. System-clock sampling
    // must load or advance the scan register before that edge.
@@ -87,7 +92,7 @@ module jtag_user1_word_loader_sync_ip
    assign o_serv_hold = serv_hold;
    assign o_status = {
       (DEBUG_TRACE ? update_toggle : 1'b0), read_mode, write_mode, serv_hold,
-      (token_busy | data_busy), wb_error, address_error, overflow
+      token_busy, wb_error, address_error, overflow
    };
 
    always @(posedge i_sys_clk) begin
@@ -109,8 +114,6 @@ module jtag_user1_word_loader_sync_ip
          scan_shift_user2_sys <= {USER2_SCAN_WIDTH{1'b0}};
          scan_phase <= SCAN_IDLE;
          scan_shift_user1 <= 33'd0;
-         token_valid <= 1'b0;
-         token_busy <= 1'b0;
          serv_hold <= 1'b0;
          write_mode <= 1'b0;
          read_mode <= 1'b0;
@@ -132,83 +135,43 @@ module jtag_user1_word_loader_sync_ip
          user1_sync_sys <= user1_meta_sys;
          user2_meta_sys <= i_jtag_user2;
          user2_sync_sys <= user2_meta_sys;
-         if (!user2_sync_sys || !capture_shift_sync_sys) begin
-            user2_active_sys <= 1'b0;
-         end else if (!user2_active_sys) begin
-            user2_active_sys <= 1'b1;
+         user2_active_sys <= user2_scan;
+         if (user2_scan && !user2_active_sys)
             scan_shift_user2_sys <= user2_capture_word[USER2_SCAN_WIDTH-1:0];
-         end else if (tck_rise_sys) begin
-            scan_shift_user2_sys <= {tdi_sync_sys, scan_shift_user2_sys[USER2_SCAN_WIDTH-1:1]};
-         end
-         token_valid <= 1'b0;
-         if (token_busy && !token_valid && !data_busy)
-            token_busy <= 1'b0;
+         else if (user2_scan && tck_rise_sys)
+            scan_shift_user2_sys <= scan_shift_user2_sys >> 1;
 
-         // 主机已在本次上升沿读取当前位；随后推进到下一位，
-         // 使 GW_JTAG 在下降沿取走下一位。
-         if (tck_rise_sys && scan_phase == SCAN_SHIFT && user1_sync_sys)
-            scan_shift_user1 <= {1'b0, scan_shift_user1[32:1]};
-         // Capture the current free-running RAM output before the deferred
-         // address increment takes effect. The scan register then holds the
-         // sampled word; no RAM-output hold logic is added.
-         if (scan_phase == SCAN_IDLE && user1_sync_sys &&
-             capture_shift_sync_sys && !update_sync_sys)
+         if (DEBUG_TRACE && token_valid) update_toggle <= !update_toggle;
+
+         // Prepare TDO before the first fall consumes the read address.
+         if (load_read_data)
             scan_shift_user1 <= {1'b0, read_data};
+         else if (user1_shifting) begin
+            if (tck_rise_sys) scan_shift_user1[31:0] <= scan_shift_user1[32:1];
+            // The first fall after Shift still receives the final TDI bit.
+            if (tck_fall_sys) scan_shift_user1[32] <= tdi_sync_sys;
+         end
 
-         if (tck_fall_sys) begin
-            if (!user1_sync_sys) begin
+         // Reject the whole frame even if ACK arrives before its first fall.
+         if (user1_capture && token_busy) begin
+            overflow <= 1'b1;
+            scan_phase <= SCAN_DROP;
+         end else if (tck_fall_sys) begin
+            if (!user1_sync_sys || update_sync_sys)
                scan_phase <= SCAN_IDLE;
-            end else if (update_sync_sys) begin
-               // Update-DR 只在本次下降事件提交一次完整的 33 位 token。
-               if (scan_phase == SCAN_COMPLETE) begin
-                  if (DEBUG_TRACE) update_toggle <= !update_toggle;
-                  if (!token_valid) begin
-                     token_valid <= 1'b1;
-                     token_busy <= 1'b1;
-                  end else begin
-                     overflow <= 1'b1;
-                  end
-               end
-               scan_phase <= SCAN_IDLE;
-            end else begin
-               case (scan_phase)
-                  SCAN_IDLE: if (capture_shift_sync_sys) begin
-                     if (token_busy) begin
-                        // Keep the pending token stable and discard this whole scan.
-                        overflow <= 1'b1;
-                        scan_phase <= SCAN_DROP;
-                     end else begin
-                        scan_phase <= SCAN_SHIFT;
-                     end
-                  end
-                  SCAN_SHIFT: begin
-                     if (!capture_shift_sync_sys) begin
-                        // The first falling event after Shift ends samples
-                        // the final TDI bit and completes this frame.
-                        scan_shift_user1[32] <= tdi_sync_sys;
-                        scan_phase <= SCAN_COMPLETE;
-                     end else begin
-                        // Shift 期间的常规采样；末位在 qualifier 结束后另行采样。
-                        scan_shift_user1[32] <= tdi_sync_sys;
-                     end
-                  end
-                  SCAN_COMPLETE: begin end
-                  SCAN_DROP: if (!capture_shift_sync_sys) scan_phase <= SCAN_IDLE;
-               endcase
-            end
+            else if (user1_capture)
+               scan_phase <= SCAN_SHIFT;
+            else if (scan_phase == SCAN_SHIFT && !capture_shift_sync_sys)
+               scan_phase <= SCAN_COMPLETE;
          end
          if (address_error_set) address_error <= 1'b1;
          if (wb_error_set) wb_error <= 1'b1;
          if (overflow_set) overflow <= 1'b1;
 
          if (token_valid && scan_shift_user1[32]) begin
-            write_mode <= 1'b0;
-            read_mode <= 1'b0;
+            write_mode <= scan_shift_user1[31:24] == OP_WRITE;
+            read_mode <= scan_shift_user1[31:24] == OP_READ;
             case (scan_shift_user1[31:24])
-               OP_SET_ADDR: begin end
-               OP_WRITE: write_mode <= 1'b1;
-               OP_READ: read_mode <= 1'b1;
-               OP_READ_DATA_END: begin end
                OP_HOLD_SERV: begin
                   serv_hold <= 1'b1;
                   address_error <= 1'b0;

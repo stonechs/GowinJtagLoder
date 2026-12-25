@@ -18,22 +18,37 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
    wire [3:0] wb_sel;
    wire wb_we, wb_cyc, wb_ack, ram_ack;
    reg ack_stall = 1'b0;
+   reg wb_error = 1'b0;
+   reg release_in_capture = 1'b0;
    reg expect_drop = 1'b0;
    reg [32:0] held_token = 33'd0;
    reg [32:0] sampled;
    integer bit_index;
    integer cycles;
+   integer commits = 0;
    integer capture_delay_ns = 1;
    integer capture_late = 1;
    integer capture_before = 0;
    integer deassert_mode = 0;
    always @(posedge sys_clk) begin
+      if (expect_drop && wb_cyc &&
+          (!wb_we || wb_adr !== 32'h40 || wb_sel !== 4'hf || wb_dat !== held_token[31:0]))
+         $fatal(1, "pending write changed before ACK: addr=%08x data=%08x", wb_adr, wb_dat);
+      if (expect_drop && (dut.token_valid || dut.scan_shift_user1 !== held_token))
+         $fatal(1, "dropped scan modified or submitted the pending token");
       if (!rst && dut.update_sync_sys && dut.scan_phase == dut.SCAN_SHIFT)
          $fatal(1, "Update overlaps USER1 SCAN_SHIFT at t=%0t: tck_rise=%b tck_fall=%b capture_shift=%b",
                 $time, dut.tck_rise_sys, dut.tck_fall_sys,
                 dut.capture_shift_sync_sys);
-      if (!rst && dut.token_valid)
+      if (!rst && dut.token_valid) begin
+         if (!dut.tck_fall_sys || !dut.update_sync_sys || !dut.user1_sync_sys ||
+             dut.scan_phase != dut.SCAN_COMPLETE)
+            $fatal(1, "token submitted outside completed USER1 Update");
+         commits <= commits + 1;
          $display("UPDATE scan=%09x t=%0t", dut.scan_shift_user1, $time);
+      end
+      if (!rst && !status[3] && (dut.address_error_set || dut.wb_error_set || dut.overflow_set))
+         $fatal(1, "BUSY cleared before error publication");
    end
 
    always #18.5185 sys_clk = !sys_clk; // 27 MHz
@@ -51,7 +66,8 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
       .i_jtag_update(update), .i_jtag_user1(user1), .i_jtag_user2(user2),
       .o_jtag_tdo(tdo), .o_wb_adr(wb_adr), .o_wb_dat(wb_dat),
       .o_wb_sel(wb_sel), .o_wb_we(wb_we), .o_wb_cyc(wb_cyc),
-      .i_wb_rdt(wb_rdt), .i_wb_ack(wb_ack), .i_wb_error(1'b0),
+      // A slave need not echo the write payload on its read port.
+      .i_wb_rdt(ack_stall ? 32'h13579BDF : wb_rdt), .i_wb_ack(wb_ack), .i_wb_error(wb_error),
       .o_serv_hold(hold), .o_status(status)
    );
 
@@ -65,7 +81,9 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
    task scan_user1;
       input [32:0] token;
       output [32:0] tdo_word;
+      integer previous_commits;
       begin
+         previous_commits = commits;
          @(negedge tck);
          capture_shift = 1'b0;
          update = 1'b0;
@@ -81,6 +99,11 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
          // 板上 34-bit 补前导位才能接收完整 token，模拟合并信号晚一个 TCK 可见。
          if (capture_before == 0 && capture_late != 0)
             #(capture_delay_ns) capture_shift = 1'b1;
+         if (release_in_capture) begin
+            #200;
+            if (!status[0] || !wb_cyc) $fatal(1, "busy Capture was not rejected before ACK");
+            ack_stall = 1'b0;
+         end
          for (bit_index = 0; bit_index < 33; bit_index = bit_index + 1) begin
             @(negedge tck);
             tdi = token[bit_index];
@@ -109,6 +132,8 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
                   tdo_word);
          if (dut.scan_phase !== dut.SCAN_IDLE)
             $fatal(1, "USER1 frame did not return idle");
+         if (commits != previous_commits + (expect_drop ? 0 : 1))
+            $fatal(1, "unexpected USER1 commit count for %09x", token);
          if (expect_drop) begin
             if (dut.scan_shift_user1 !== held_token)
                $fatal(1, "busy scan changed held token: expected %09x got %09x", held_token, dut.scan_shift_user1);
@@ -240,6 +265,42 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
       if (sampled[3] || !sampled[0]) $fatal(1, "USER2 did not refresh after ACK");
       if (ram.mem[16] !== 32'hC001CAFE)
          $fatal(1, "held token was not committed after ACK release");
+
+      scan_user1({1'b1, 8'h04, 24'd0}, sampled);
+      if (status[6:0] !== 7'h10) $fatal(1, "HOLD did not clear overflow");
+      scan_user1({1'b1, 8'h01, 24'h40}, sampled);
+      scan_user1({1'b1, 8'h02, 24'd0}, sampled);
+      ack_stall = 1'b1;
+      scan_user1({1'b0, 32'h87654321}, sampled);
+      held_token = dut.scan_shift_user1;
+      expect_drop = 1'b1;
+      release_in_capture = 1'b1;
+      scan_user1({1'b1, 8'h05, 24'd0}, sampled);
+      release_in_capture = 1'b0;
+      expect_drop = 1'b0;
+      if (status[6:0] !== 7'h31 || wb_adr !== 32'h44 || ram.mem[16] !== 32'h87654321)
+         $fatal(1, "ACK during Capture incorrectly admitted RESUME or lost the write");
+
+      ack_stall = 1'b1;
+      scan_user1({1'b0, 32'hDEADBEEF}, sampled);
+      if (!wb_cyc || !status[3]) $fatal(1, "missing outstanding write before ERR");
+      @(negedge sys_clk);
+      wb_error = 1'b1;
+      @(negedge sys_clk);
+      wb_error = 1'b0;
+      ack_stall = 1'b0;
+      wait_idle();
+      capture_user2(1'b0, sampled);
+      if (sampled[6:0] !== 7'h35 || wb_adr !== 32'h44)
+         $fatal(1, "ERR did not preserve address, release BUSY and set WB_ERROR");
+      scan_user1({1'b1, 8'h01, 24'h000003}, sampled);
+      capture_user2(1'b0, sampled);
+      if (sampled[6:0] !== 7'h17 || wb_cyc)
+         $fatal(1, "misaligned SET_ADDR did not report ADDRESS_ERROR");
+      scan_user1({1'b1, 8'h04, 24'd0}, sampled);
+      if (status[6:0] !== 7'h10) $fatal(1, "HOLD did not clear sticky errors");
+      scan_user1({1'b1, 8'h05, 24'd0}, sampled);
+      if (hold || status[6:0] !== 0) $fatal(1, "RESUME retry failed");
 
       $display("PASS jtag_user1_word_loader_sync_tb: TCK-edge scan sampling, HOLD, RAM continuation read");
       $finish;
