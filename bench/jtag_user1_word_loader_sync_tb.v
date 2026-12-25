@@ -36,12 +36,12 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
          $display("UPDATE scan=%09x t=%0t", dut.scan_shift_user1, $time);
    end
 
-   always #9 sys_clk = !sys_clk; // 55.56 MHz
+   always #18.5185 sys_clk = !sys_clk; // 27 MHz
    always @(posedge tck) tap_tdi <= tdi; // GW_JTAG TDI output register.
    always @(negedge tck) tdo_pad <= tdo; // Model GW_JTAG sampling user TDO.
    initial begin
       #3;
-      forever #200 tck = !tck; // 2.5 MHz, asynchronous phase to sys_clk
+      forever #500 tck = !tck; // 1 MHz, asynchronous phase to sys_clk
    end
 
    jtag_user1_word_loader_sync_ip #(.MEM_BYTES(16384),
@@ -130,9 +130,11 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
       end
    endtask
 
-   task capture_user2_diagnostic;
+   task capture_user2;
+      input release_ack;
       output [32:0] captured;
       integer sample_index;
+      reg [32:0] expected;
       begin
          @(negedge tck);
          update = 1'b0;
@@ -140,25 +142,30 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
          user2 = 1'b1;
          capture_shift = 1'b0;
          tdi = 1'b0;
-         repeat (3) @(posedge tck); // Let the original status synchronizer settle.
-         @(negedge tck);
-         @(posedge tck); // TAP enters Capture-DR.
-         @(negedge tck);
-         @(posedge tck); // TAP enters Shift-DR; qualifier becomes visible after this edge.
-         #1 capture_shift = 1'b1;
-         for (sample_index = 0; sample_index < 33; sample_index = sample_index + 1) begin
+         captured = 33'd0;
+         @(posedge tck); // Capture-DR
+         @(posedge tck); // Shift-DR
+         #(capture_delay_ns) capture_shift = 1'b1;
+         expected = USER2_SCAN_WIDTH == 33 ?
+                    {dut.scan_shift_user1[32:8], status} : {25'd0, status};
+         for (sample_index = 0; sample_index < USER2_SCAN_WIDTH; sample_index = sample_index + 1) begin
             @(negedge tck);
-            tdi = 1'b0;
+            // Finish the pending write before BUSY shifts out. The current
+            // scan must still return the status captured at frame start.
+            if (release_ack && sample_index == 0) ack_stall = 1'b0;
             @(posedge tck);
             captured[sample_index] = tdo_pad;
          end
-         @(negedge tck);
-         capture_shift = 1'b0;
-         @(posedge tck);
-         $display("USER2_SERIAL status_tck=%02x sampled=%09x t=%0t",
-                  dut.status_sync_tck, captured, $time);
-         user2 = 1'b0;
-         user1 = 1'b1;
+         #1 capture_shift = 1'b0;
+         if (captured !== expected)
+            $fatal(1, "USER2 serial mismatch: expected %09x got %09x", expected, captured);
+         if (release_ack && (!captured[3] || status[3]))
+            $fatal(1, "USER2 BUSY snapshot test did not cross RAM ACK");
+         @(posedge tck); // Update-DR
+         #1 update = 1'b1;
+         @(posedge tck); // Idle
+         #1 update = 1'b0;
+         $display("USER2_SERIAL captured=%09x live=%02x", captured, status);
       end
    endtask
 
@@ -177,9 +184,13 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
       wait_idle();
       if (!hold) $fatal(1, "HOLD command not received");
       if (USER2_SCAN_WIDTH == 33 && !status[7]) $fatal(1, "first USER1 Update event was not traced");
-      capture_user2_diagnostic(sampled);
+      capture_user2(1'b0, sampled);
+      if (USER2_SCAN_WIDTH == 8 && sampled[7:0] !== 8'h10)
+         $fatal(1, "USER2 HOLD status or reserved bit mismatch");
+      if (USER2_SCAN_WIDTH == 33 && sampled !== 33'h104000090)
+         $fatal(1, "USER2 diagnostic HOLD word mismatch");
       if (!sampled[4])
-         $fatal(1, "async USER2 did not report SERV HOLD: got %02x", sampled[7:0]);
+         $fatal(1, "USER2 did not report SERV HOLD: got %02x", sampled[7:0]);
       scan_user1({1'b1, 8'h02, 24'd0}, sampled); // WRITE mode
       if (!status[5]) $fatal(1, "WRITE mode command not received");
       if (USER2_SCAN_WIDTH == 33 && status[7]) $fatal(1, "second USER1 Update event was not traced");
@@ -222,8 +233,11 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
          $fatal(1, "busy scan changed the outstanding Wishbone request");
       if (!hold || !status[0])
          $fatal(1, "busy RESUME was not dropped with SERV held and OVERFLOW set");
-      ack_stall = 1'b0;
+      capture_user2(1'b1, sampled);
+      if (!sampled[0]) $fatal(1, "USER2 missed OVERFLOW at bit zero");
       wait_idle();
+      capture_user2(1'b0, sampled);
+      if (sampled[3] || !sampled[0]) $fatal(1, "USER2 did not refresh after ACK");
       if (ram.mem[16] !== 32'hC001CAFE)
          $fatal(1, "held token was not committed after ACK release");
 

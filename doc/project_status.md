@@ -57,3 +57,5 @@
 - 2026-12-02 版本 v0.0.3 本地归档准备：异步 TCK 域 core/IP 位于 `SRC/Async/`；同步 loader 仍在 `SRC/`。README 本地链接检查 7/7 通过；异步 Verilator USER1 测试 PASS；迁移后的 FuseSoC 自动 setup + Gowin 综合/P&R PASS；目录迁移后实板测试 PASS（见上方记录）。`release/` 为本机忽略目录，版本源码归档与发布记录保存在此目录，不纳入 Git。
 - 2026-12-03 v0.0.3 位流复测：`build/async_subdir_verify/tangnano4k/impl/pnr/project.fs`（SHA-256 `E2FA52A13F5583DFF86D35B099B286C8D1F21368A1908AFB8166AF4D84A023FE`）SRAM Program/Verify 成功；USER1 8 word 冒烟及 RAM 原值恢复通过（1.032 秒）；16 KiB/4096 word 逐字节读回一致、SERV RESUME 成功（1.535 秒）。日志 `build/jtag_word_loader_cli_logs/board-{program,smoke,load}-20261203-111253.log`。只写配置 SRAM 和 SERV RAM，未写 Flash。
 - 2026-12-03 GitHub 远端发布：将 `stonechs/GowinJtagLoder` 设置为公开仓库；本地 `master`（提交 `2543806`）推送为远端默认分支 `main`，并推送 `pre-resource-optimization-20261201`、`v0.0.1` 至 `v0.0.4` 全部标签。远端引用核验成功；本机 Codex 检查点引用和未跟踪文件未推送。
+
+- 2026-12-14 v0.0.5 将默认 USER2 扫描迁至系统时钟域。同步桥 73 LUT/65 FF，整机 P&R 561 LUT/62 ALU/356 FF/9 BSRAM。8/33 位定向仿真、12 个边界用例、CLI 5/5 和 Gowin P&R 通过。尚未上板验证。详见 [功能说明](USER2系统时钟采样功能点详细修改说明书.md)。

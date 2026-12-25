@@ -1,7 +1,7 @@
 `default_nettype none
 
 // USER1 字加载器。TCK 是异步输入，由 i_sys_clk 同步采样并检测上升、下降事件。
-// USER1 扫描寄存器、token 处理和 Wishbone 控制均由 i_sys_clk 驱动。
+// USER1/USER2 扫描寄存器、token 处理和 Wishbone 控制均由 i_sys_clk 驱动。
 module jtag_user1_word_loader_sync_ip
   #(parameter MEM_BYTES = 16384,
     parameter WORD_ADDR_WIDTH = 16,
@@ -52,11 +52,11 @@ module jtag_user1_word_loader_sync_ip
    // USER1 共用一个 33 位寄存器：上升事件后右移以准备下一位 TDO，
    // 下降事件只把已稳定的 TDI 写入最高位。两种事件不会同时发生。
    reg [32:0] scan_shift_user1 = 33'd0;
-   // USER2 保持原有 TCK 域 Capture/Shift 路径和状态双触发器同步。
-   reg [USER2_SCAN_WIDTH-1:0] scan_shift_user2_tck = {USER2_SCAN_WIDTH{1'b0}};
-   reg shift_capture_d_tck = 1'b0;
-   reg [7:0] status_meta_tck = 8'd0;
-   reg [7:0] status_sync_tck = 8'd0;
+   // USER2 shares the system-clock TCK, TDI and Capture/Shift samplers.
+   reg user2_meta_sys = 1'b0;
+   reg user2_sync_sys = 1'b0;
+   reg user2_active_sys = 1'b0;
+   reg [USER2_SCAN_WIDTH-1:0] scan_shift_user2_sys = {USER2_SCAN_WIDTH{1'b0}};
    reg token_valid = 1'b0;
    reg token_busy = 1'b0;
    reg serv_hold = 1'b0;
@@ -72,22 +72,18 @@ module jtag_user1_word_loader_sync_ip
    wire read_capture_start = tck_fall_sys && scan_phase == SCAN_IDLE &&
                              user1_sync_sys && capture_shift_sync_sys &&
                              !update_sync_sys && !token_busy;
-   wire capture_start_tck = i_jtag_capture_shift && !shift_capture_d_tck;
    wire [32:0] user2_capture_word = DEBUG_TRACE ?
-      {scan_shift_user1[32:8], status_sync_tck} : {25'd0, status_sync_tck};
-   wire [USER2_SCAN_WIDTH:0] user2_capture_shift =
-      {1'b0, user2_capture_word[USER2_SCAN_WIDTH-1:0]};
+      {scan_shift_user1[32:8], o_status} : {25'd0, o_status};
    wire [31:0] read_data;
    wire data_busy;
    wire address_error_set;
    wire wb_error_set;
    wire overflow_set;
 
-   // USER2 首位在合并 Capture/Shift 拉高后立即可见，供首次下降沿取走。
-   // 下一上升沿再把移位寄存器预推进到第二位，后续保持 TCK 域移位。
+   // The TAP samples user TDO on the falling edge. System-clock sampling
+   // must load or advance the scan register before that edge.
    assign o_jtag_tdo = i_jtag_user1 ? scan_shift_user1[0] :
-      (i_jtag_user2 && capture_start_tck ? user2_capture_word[0] :
-                                                scan_shift_user2_tck[0]);
+                                       scan_shift_user2_sys[0];
    assign o_serv_hold = serv_hold;
    assign o_status = {
       (DEBUG_TRACE ? update_toggle : 1'b0), read_mode, write_mode, serv_hold,
@@ -107,6 +103,10 @@ module jtag_user1_word_loader_sync_ip
          update_sync_sys <= 1'b0;
          user1_meta_sys <= 1'b0;
          user1_sync_sys <= 1'b0;
+         user2_meta_sys <= 1'b0;
+         user2_sync_sys <= 1'b0;
+         user2_active_sys <= 1'b0;
+         scan_shift_user2_sys <= {USER2_SCAN_WIDTH{1'b0}};
          scan_phase <= SCAN_IDLE;
          scan_shift_user1 <= 33'd0;
          token_valid <= 1'b0;
@@ -130,6 +130,16 @@ module jtag_user1_word_loader_sync_ip
          update_sync_sys <= update_meta_sys;
          user1_meta_sys <= i_jtag_user1;
          user1_sync_sys <= user1_meta_sys;
+         user2_meta_sys <= i_jtag_user2;
+         user2_sync_sys <= user2_meta_sys;
+         if (!user2_sync_sys || !capture_shift_sync_sys) begin
+            user2_active_sys <= 1'b0;
+         end else if (!user2_active_sys) begin
+            user2_active_sys <= 1'b1;
+            scan_shift_user2_sys <= user2_capture_word[USER2_SCAN_WIDTH-1:0];
+         end else if (tck_rise_sys) begin
+            scan_shift_user2_sys <= {tdi_sync_sys, scan_shift_user2_sys[USER2_SCAN_WIDTH-1:1]};
+         end
          token_valid <= 1'b0;
          if (token_busy && !token_valid && !data_busy)
             token_busy <= 1'b0;
@@ -208,28 +218,6 @@ module jtag_user1_word_loader_sync_ip
                OP_RESUME_SERV: serv_hold <= 1'b0;
                default: begin end
             endcase
-         end
-      end
-   end
-
-   // USER2 保留原有 TCK 域 Capture/Shift 和状态双触发器同步路径。
-   // 系统域扫描计数放在 USER2[15:8]，原状态字仍放在 USER2[7:0]。
-   always @(posedge i_jtag_tck) begin
-      shift_capture_d_tck <= i_jtag_capture_shift;
-      status_meta_tck <= o_status;
-      status_sync_tck <= status_meta_tck;
-      if (i_rst) begin
-         shift_capture_d_tck <= 1'b0;
-         status_meta_tck <= 8'd0;
-         status_sync_tck <= 8'd0;
-         scan_shift_user2_tck <= {USER2_SCAN_WIDTH{1'b0}};
-      end else begin
-         if (i_jtag_user2 && i_jtag_capture_shift) begin
-            if (capture_start_tck) begin
-               scan_shift_user2_tck <= user2_capture_shift[USER2_SCAN_WIDTH:1];
-            end else begin
-               scan_shift_user2_tck <= {i_jtag_tdi, scan_shift_user2_tck[USER2_SCAN_WIDTH-1:1]};
-            end
          end
       end
    end

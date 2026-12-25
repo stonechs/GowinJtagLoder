@@ -114,7 +114,7 @@ assign serv_reset = sys_rst | serv_hold;
 
 读取流程：`SET_ADDR(start)` → `READ` → N−1 个数据 token continuation → `READ_DATA_END`。`READ` 命令触发首读；每个 continuation scan 的 TDO 返回前一个已完成的 word，并在 Update-DR 后启动下一次读；结束扫描返回第 N 个 word。主机应为 continuation 与结束扫描启用 TDO 采样。N 由主机文件长度决定，FPGA 不维护事务长度。
 
-TCK 域只保留一个 token mailbox。系统域确认 token 被接收/处理后，TCK 域才重新空闲；若主机在忙时提交新 token，新 token 会被丢弃，`OVERFLOW` sticky 置位。主机协议不含每 token 等待；在当前 CLI 中，每次扫描后插入 32 个空闲 TCK，以适配系统侧处理时间。其它主机或更快 TCK 必须重新验证不会造成溢出。
+默认同步实现共用一个 33 位 USER1 扫描寄存器保存待处理 token。系统域处理完成后才接受下一帧；若主机在忙时开始新扫描，新 token 会被丢弃，`OVERFLOW` sticky 置位。主机协议不含每 token 等待；在当前 CLI 中，每次扫描后插入 32 个空闲 TCK，以适配系统侧处理时间。其它主机或更快 TCK 必须重新验证不会造成溢出。
 
 ### USER2 状态位
 
@@ -131,7 +131,7 @@ USER2 IR=`0x43`，单次 8-bit DR scan 移出一个完整状态字节，bit 0 �
 | 6 | `READ_MODE` | 当前数据 token 按读处理 |
 | 7 | 保留 | 读为 0 |
 
-Sticky 错误在复位或新的、已被接受的 `HOLD_SERV` 时清除。若 HOLD 因 mailbox 忙而丢弃，不会清除旧状态。状态由系统域同步到 TCK 域后回读，属于异步状态的同步采样，不提供实时硬件握手。
+Sticky 错误在复位或新的、已被接受的 `HOLD_SERV` 时清除。若 HOLD 因 mailbox 忙而丢弃，不会清除旧状态。默认同步实现复用 USER1 的 TCK、TDI 和 Capture/Shift 采样链，在系统时钟域锁存 USER2 状态并移位。每帧返回捕获时的状态，TDO 必须在 GW_JTAG 的 TCK 下降沿前稳定。异步备选实现仍通过 TCK 域状态同步器回读。
 
 ## 4. PC CLI 使用
 
