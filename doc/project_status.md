@@ -71,3 +71,7 @@
 2026-12-25 使用 `release/v0.0.6/project.fs`（SHA-256 `6AFA43EF7E86EA5A82BC49299DBA36EAA20B38914CCB7684A7B81073206E6E64`）在 Tang Nano 4K 上执行 SRAM Program and Verify，校验成功。USER1/USER2 冒烟覆盖 8 words（含 `0x0000`、`0x3FFC`），原值恢复成功，耗时 1.847 秒。随后 16 KiB/4096 words 写入及逐字节读回一致，加载流程耗时 1.589 秒。HOLD/WRITE/READBACK/RESUME 状态为 `0x10/0x30/0x10/0x00`。
 
 日志在 `build/jtag_word_loader_cli_logs/board-{program,smoke,load}-20261225-050702.log`。只写配置 SRAM 和 SERV RAM，未写 Flash。完整 16 KiB 测试覆盖了 SERV RAM，测试图样留在 RAM 中且 SERV 已恢复运行。物理 TCK 频率和 TDO 裕量未用仪器测量。板测通过，未推送。
+
+## v0.0.7 输入一级采样
+
+六路输入改为一级采样，保留 TCK 边沿历史寄存器。同步桥 69 LUT、56 FF，比 v0.0.6 减少 6 FF。整机 P&R 557 LUT、62 ALU、347 FF、9 BSRAM，系统时钟 Fmax 48.247 MHz。定向仿真、148 个边界组合、CLI 5/5 和 Gowin 构建通过。一级采样增加亚稳态风险，尚未上板。详见 [详细说明](JTAG输入一级采样功能点详细修改说明书.md)。
