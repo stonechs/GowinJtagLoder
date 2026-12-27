@@ -1,6 +1,13 @@
 `timescale 1ns/1ps
 `default_nettype none
-module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
+module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
+                                       parameter MEM_BYTES = 16384,
+                                       parameter WORD_ADDR_WIDTH = 16);
+   localparam RAM_WORDS = MEM_BYTES / 4;
+   localparam LIMIT_WORDS = RAM_WORDS < (1 << WORD_ADDR_WIDTH) ?
+                            RAM_WORDS : (1 << WORD_ADDR_WIDTH);
+   localparam [31:0] END_ADDR = LIMIT_WORDS * 4;
+   localparam [31:0] LAST_ADDR = END_ADDR - 4;
    reg sys_clk = 1'b0;
    reg tck = 1'b0;
    reg rst = 1'b1;
@@ -21,6 +28,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
    reg wb_error = 1'b0;
    reg release_in_capture = 1'b0;
    reg expect_drop = 1'b0;
+   reg forbid_request = 1'b0;
    reg [32:0] held_token = 33'd0;
    reg [32:0] sampled;
    integer bit_index;
@@ -31,6 +39,8 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
    integer capture_before = 0;
    integer deassert_mode = 0;
    always @(posedge sys_clk) begin
+      if (forbid_request && wb_cyc)
+         $fatal(1, "out-of-range request reached RAM at %08x", wb_adr);
       if (expect_drop && wb_cyc &&
           (!wb_we || wb_adr !== 32'h40 || wb_sel !== 4'hf || wb_dat !== held_token[31:0]))
          $fatal(1, "pending write changed before ACK: addr=%08x data=%08x", wb_adr, wb_dat);
@@ -47,7 +57,10 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
          commits <= commits + 1;
          $display("UPDATE scan=%09x t=%0t", dut.scan_shift_user1, $time);
       end
-      if (!rst && !status[3] && (dut.address_error_set || dut.wb_error_set || dut.overflow_set))
+      if (!rst && (dut.ram_controller.o_overflow_set ||
+                   (dut.token_valid && dut.ram_controller.wb_cycle_pending)))
+         $fatal(1, "busy frame bypassed SCAN_DROP and reached the RAM controller");
+      if (!rst && !status[3] && (dut.address_error_set || dut.wb_error_set))
          $fatal(1, "BUSY cleared before error publication");
    end
 
@@ -59,7 +72,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
       forever #500 tck = !tck; // 1 MHz, asynchronous phase to sys_clk
    end
 
-   jtag_user1_word_loader_sync_ip #(.MEM_BYTES(16384),
+   jtag_user1_word_loader_sync_ip #(.MEM_BYTES(MEM_BYTES), .WORD_ADDR_WIDTH(WORD_ADDR_WIDTH),
       .USER2_SCAN_WIDTH(USER2_SCAN_WIDTH), .DEBUG_TRACE(USER2_SCAN_WIDTH == 33)) dut (
       .i_sys_clk(sys_clk), .i_rst(rst), .i_jtag_tck(tck),
       .i_jtag_tdi(tap_tdi), .i_jtag_capture_shift(capture_shift),
@@ -72,8 +85,8 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
    );
 
    assign wb_ack = ram_ack && !ack_stall;
-   servant_ram #(.depth(16384), .memfile(""), .RESET_STRATEGY("MINI")) ram (
-      .i_wb_clk(sys_clk), .i_wb_rst(rst), .i_wb_adr(wb_adr[13:2]),
+   servant_ram #(.depth(MEM_BYTES), .memfile(""), .RESET_STRATEGY("MINI")) ram (
+      .i_wb_clk(sys_clk), .i_wb_rst(rst), .i_wb_adr(wb_adr[$clog2(MEM_BYTES)-1:2]),
       .i_wb_dat(wb_dat), .i_wb_sel(wb_sel), .i_wb_we(wb_we),
       .i_wb_cyc(wb_cyc), .o_wb_rdt(wb_rdt), .o_wb_ack(ram_ack)
    );
@@ -326,6 +339,42 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
       capture_user2(1'b0, 1'b1, sampled);
       if (sampled[3] || ram.mem[18] !== 32'h2468ACE0)
          $fatal(1, "early CS failed to refresh snapshot after ACK");
+      // Both a physical RAM limit and a narrower configured width must
+      // reject the next request, even when the counter wraps back to zero.
+      scan_user1({1'b1, 8'h04, 24'd0}, sampled);
+      scan_user1({1'b1, 8'h01, LAST_ADDR[23:0]}, sampled);
+      scan_user1({1'b1, 8'h02, 24'd0}, sampled);
+      scan_user1({1'b0, 32'h55AA3CC3}, sampled);
+      if (ram.mem[LIMIT_WORDS-1] !== 32'h55AA3CC3 || status[1])
+         $fatal(1, "last legal write failed");
+      if (LIMIT_WORDS < (1 << WORD_ADDR_WIDTH) && wb_adr !== END_ADDR)
+         $fatal(1, "full-width counter truncated at RAM end: %08x", wb_adr);
+      forbid_request = 1'b1;
+      scan_user1({1'b0, 32'hBAD0BAD0}, sampled);
+      if (!status[1]) $fatal(1, "write past end failed to report ADDRESS_ERROR");
+      scan_user1({1'b1, 8'h04, 24'd0}, sampled);
+      scan_user1({1'b1, 8'h01, END_ADDR[23:0]}, sampled);
+      if (!status[1]) $fatal(1, "out-of-range SET_ADDR accepted");
+      scan_user1({1'b1, 8'h02, 24'd0}, sampled);
+      scan_user1({1'b0, 32'hBAD1BAD1}, sampled);
+      scan_user1({1'b1, 8'h04, 24'd0}, sampled);
+      scan_user1({1'b1, 8'h01, LAST_ADDR[23:0]}, sampled);
+      forbid_request = 1'b0;
+      scan_user1({1'b1, 8'h03, 24'd0}, sampled);
+      if (wb_adr !== LAST_ADDR || status[1]) $fatal(1, "last read advanced before Capture");
+      forbid_request = 1'b1;
+      scan_user1({1'b0, 32'd0}, sampled);
+      if (sampled[31:0] !== 32'h55AA3CC3 || !status[1])
+         $fatal(1, "last read or out-of-range continuation failed");
+      scan_user1({1'b1, 8'h06, 24'd0}, sampled);
+      scan_user1({1'b1, 8'h04, 24'd0}, sampled);
+      scan_user1({1'b1, 8'h01, 24'd0}, sampled);
+      forbid_request = 1'b0;
+      scan_user1({1'b1, 8'h03, 24'd0}, sampled);
+      scan_user1({1'b1, 8'h06, 24'd0}, sampled);
+      if (sampled[31:0] !== 32'hA55AC33C || status[1])
+         $fatal(1, "word zero changed or valid re-address failed");
+      $display("PASS RAM boundary: bytes=%0d width=%0d last=%08x", MEM_BYTES, WORD_ADDR_WIDTH, LAST_ADDR);
       scan_user1({1'b1, 8'h04, 24'd0}, sampled);
       if (status[6:0] !== 7'h10) $fatal(1, "HOLD did not clear sticky errors");
       scan_user1({1'b1, 8'h05, 24'd0}, sampled);

@@ -66,13 +66,13 @@ module jtag_user1_word_loader_sync_ip
    wire data_busy;
    wire address_error_set;
    wire wb_error_set;
-   wire overflow_set;
    // All terms are registered in i_sys_clk. Consume the completed frame on
    // this falling event; the RAM controller holds longer requests pending.
    wire token_valid = tck_fall_sys && user1_sync_sys && update_sync_sys &&
                       scan_phase == SCAN_COMPLETE;
    // Keep BUSY through error publication as well as the command and bus cycle.
-   wire token_busy = token_valid || data_busy || address_error_set || wb_error_set || overflow_set;
+   // A busy Capture enters SCAN_DROP before a second token can reach RAM.
+   wire token_busy = token_valid || data_busy || address_error_set || wb_error_set;
    wire user1_capture = scan_phase == SCAN_IDLE && user1_sync_sys &&
                         capture_shift_sync_sys && !update_sync_sys;
    wire load_read_data = user1_capture && !token_busy;
@@ -153,7 +153,6 @@ module jtag_user1_word_loader_sync_ip
          end
          if (address_error_set) address_error <= 1'b1;
          if (wb_error_set) wb_error <= 1'b1;
-         if (overflow_set) overflow <= 1'b1;
 
          if (token_valid && scan_shift_user1[32]) begin
             write_mode <= scan_shift_user1[31:24] == OP_WRITE;
@@ -185,7 +184,7 @@ module jtag_user1_word_loader_sync_ip
       .o_read_data(read_data), .o_read_data_toggle(),
       .o_read_complete(),
       .o_data_busy(data_busy), .o_address_error_set(address_error_set),
-      .o_wb_error_set(wb_error_set), .o_overflow_set(overflow_set),
+      .o_wb_error_set(wb_error_set), .o_overflow_set(),
       .o_write_done()
    );
 endmodule
