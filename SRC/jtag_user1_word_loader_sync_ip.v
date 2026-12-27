@@ -117,10 +117,11 @@ module jtag_user1_word_loader_sync_ip
          update_sync_sys <= i_jtag_update;
          user1_sync_sys <= i_jtag_user1;
          user2_sync_sys <= i_jtag_user2;
+         // Snapshot once, even if BUSY changes before the first falling edge.
          user2_active_sys <= user2_scan;
          if (user2_scan && !user2_active_sys)
             scan_shift_user2_sys <= user2_capture_word[USER2_SCAN_WIDTH-1:0];
-         else if (user2_scan && tck_rise_sys)
+         else if (user2_scan && scan_phase == SCAN_SHIFT && tck_rise_sys)
             scan_shift_user2_sys <= scan_shift_user2_sys >> 1;
 
          if (DEBUG_TRACE && token_valid) update_toggle <= !update_toggle;
@@ -139,8 +140,12 @@ module jtag_user1_word_loader_sync_ip
             overflow <= 1'b1;
             scan_phase <= SCAN_DROP;
          end else if (tck_fall_sys) begin
-            if (!user1_sync_sys || update_sync_sys)
+            if (update_sync_sys)
                scan_phase <= SCAN_IDLE;
+            // Both chains start shifting only after the first fall has
+            // presented bit zero, even if CS was sampled before TCK rose.
+            else if (!user1_sync_sys)
+               scan_phase <= user2_scan ? SCAN_SHIFT : SCAN_IDLE;
             else if (user1_capture)
                scan_phase <= SCAN_SHIFT;
             else if (scan_phase == SCAN_SHIFT && !capture_shift_sync_sys)

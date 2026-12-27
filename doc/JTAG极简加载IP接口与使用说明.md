@@ -1,6 +1,6 @@
 # JTAG 极简 RAM 加载 IP 接口与使用说明
 
-- 2026-12-26 按 v0.0.7 核对高云同步路径，详见[高云 GW_JTAG 用户接口时序说明与同步设计评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
+- 2026-12-27 更新至 v0.0.8，详见[高云 GW_JTAG 用户接口时序说明与同步设计评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
 - 状态：接口说明与可复用 RTL 已整理；以文末验证记录为准，不代表任意 FPGA PHY 或 Wishbone 从设备均已实板验证。
 - 适用实现：固定 33-bit USER1 扫描协议、32-bit Wishbone-like 单字 RAM 访问、USER2 8-bit 状态字。
 
@@ -132,7 +132,9 @@ USER2 IR=`0x43`，单次 8-bit DR scan 移出一个完整状态字节，bit 0 �
 | 6 | `READ_MODE` | 当前数据 token 按读处理 |
 | 7 | 保留 | 读为 0 |
 
-Sticky 错误在复位或新的、已被接受的 `HOLD_SERV` 时清除。若 HOLD 因忙而丢弃，不会清除旧状态。默认同步实现复用 USER1 的 TCK 和 Capture/Shift 采样链，在系统时钟域锁存 USER2 状态并移位。每帧返回捕获时的状态，TDO 必须在 GW_JTAG 的 TCK 下降沿前稳定。同步 USER2 为只读链，移位时高位补零，超出配置宽度继续移位也只返回零。33 位调试模式仍输出 USER1 高 25 位和含 Update 翻转位的状态字。异步备选实现仍通过 TCK 域状态同步器回读。
+Sticky 错误在复位或新的、已被接受的 `HOLD_SERV` 时清除。若 HOLD 因忙而丢弃，不会清除旧状态。默认同步实现复用 USER1 的 TCK 和 Capture/Shift 采样链。USER2 在每帧扫描窗口开始时只锁存一次状态，TDO 必须在 GW_JTAG 的 TCK 下降沿前稳定。v0.0.8 起，USER2 与 USER1 共用移位阶段控制，首个下降事件后才允许后续上升事件右移。即使 RAM 在首个下降沿前完成应答，本帧也保留原快照。
+
+同步 USER2 为只读链，移位时高位补零，超出配置宽度继续移位也只返回零。33 位调试模式仍输出 USER1 高 25 位和含 Update 翻转位的状态字。异步备选实现仍通过 TCK 域状态同步器回读。
 
 ## 4. PC CLI 使用
 
@@ -170,7 +172,7 @@ python script/tangnano4k_jtag_word_loader.py --help
 ## 6. 当前验证边界与已知限制
 
 - 通用 RTL 是 PHY-independent 的协议/总线逻辑，不意味着其 TCK 输入已有跨厂商时序认证。厂商 TAP 原语、扫描时序、电气属性和 I/O 约束仍由集成方验证。
-- v0.0.7 同步版要求 USER1 连续移完 33 位、USER2 连续读完配置位宽。帧内进入 Pause-DR 再恢复会导致 USER1 提交残帧。一级采样仍有跨时钟域风险，详见[时序评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
+- v0.0.8 同步版要求 USER1 连续移完 33 位、USER2 连续读完配置位宽。帧内进入 Pause-DR 再恢复会导致 USER1 提交残帧。一级采样仍有跨时钟域风险，详见[时序评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
 - 总线为单 outstanding、CYC-only Wishbone-like；它不是完整 Wishbone B4 master。
 - 开环 CLI 每条 token scan 后固定插入 32 个空闲 TCK，不具备 host backpressure。系统侧忙时会丢 token 并由 USER2 sticky 标志报告。
 - `MEM_BYTES` 只限制 loader 访问；集成层还必须确认对应 RAM 真正存在且仲裁安全。

@@ -157,6 +157,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
 
    task capture_user2;
       input release_ack;
+      input early_cs;
       output [32:0] captured;
       integer sample_index;
       reg [32:0] expected;
@@ -169,15 +170,32 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
          tdi = 1'b0;
          captured = 33'd0;
          @(posedge tck); // Capture-DR
-         @(posedge tck); // Shift-DR
-         #(capture_delay_ns) capture_shift = 1'b1;
+         if (early_cs) begin
+            // Force CS and the entry rise into different 27 MHz samples.
+            @(negedge tck);
+            #460 capture_shift = 1'b1;
+            @(posedge tck); // Enter Shift-DR, still presenting bit zero.
+         end else begin
+            @(posedge tck); // Shift-DR
+            #(capture_delay_ns) capture_shift = 1'b1;
+         end
          expected = USER2_SCAN_WIDTH == 33 ?
                     {dut.scan_shift_user1[32:8], status} : {25'd0, status};
+         if (early_cs) begin
+            #150;
+            if (tdo !== expected[0])
+               $fatal(1, "USER2 shifted before first fall: expected bit0=%b got %b", expected[0], tdo);
+            if (release_ack) begin
+               ack_stall = 1'b0;
+               #250;
+               if (status[3]) $fatal(1, "ACK did not clear BUSY before first fall");
+            end
+         end
          for (sample_index = 0; sample_index < USER2_SCAN_WIDTH; sample_index = sample_index + 1) begin
             @(negedge tck);
             // Finish the pending write before BUSY shifts out. The current
             // scan must still return the status captured at frame start.
-            if (release_ack && sample_index == 0) ack_stall = 1'b0;
+            if (release_ack && !early_cs && sample_index == 0) ack_stall = 1'b0;
             @(posedge tck);
             captured[sample_index] = tdo_pad;
          end
@@ -209,7 +227,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
       wait_idle();
       if (!hold) $fatal(1, "HOLD command not received");
       if (USER2_SCAN_WIDTH == 33 && !status[7]) $fatal(1, "first USER1 Update event was not traced");
-      capture_user2(1'b0, sampled);
+      capture_user2(1'b0, 1'b0, sampled);
       if (USER2_SCAN_WIDTH == 8 && sampled[7:0] !== 8'h10)
          $fatal(1, "USER2 HOLD status or reserved bit mismatch");
       if (USER2_SCAN_WIDTH == 33 && sampled !== 33'h104000090)
@@ -258,10 +276,12 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
          $fatal(1, "busy scan changed the outstanding Wishbone request");
       if (!hold || !status[0])
          $fatal(1, "busy RESUME was not dropped with SERV held and OVERFLOW set");
-      capture_user2(1'b1, sampled);
+      capture_user2(1'b0, 1'b1, sampled);
+      if (!sampled[0] || !sampled[3]) $fatal(1, "early CS missed OVERFLOW or BUSY");
+      capture_user2(1'b1, 1'b0, sampled);
       if (!sampled[0]) $fatal(1, "USER2 missed OVERFLOW at bit zero");
       wait_idle();
-      capture_user2(1'b0, sampled);
+      capture_user2(1'b0, 1'b0, sampled);
       if (sampled[3] || !sampled[0]) $fatal(1, "USER2 did not refresh after ACK");
       if (ram.mem[16] !== 32'hC001CAFE)
          $fatal(1, "held token was not committed after ACK release");
@@ -290,13 +310,22 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33);
       wb_error = 1'b0;
       ack_stall = 1'b0;
       wait_idle();
-      capture_user2(1'b0, sampled);
+      capture_user2(1'b0, 1'b0, sampled);
       if (sampled[6:0] !== 7'h35 || wb_adr !== 32'h44)
          $fatal(1, "ERR did not preserve address, release BUSY and set WB_ERROR");
       scan_user1({1'b1, 8'h01, 24'h000003}, sampled);
-      capture_user2(1'b0, sampled);
+      capture_user2(1'b0, 1'b0, sampled);
       if (sampled[6:0] !== 7'h17 || wb_cyc)
          $fatal(1, "misaligned SET_ADDR did not report ADDRESS_ERROR");
+      scan_user1({1'b1, 8'h01, 24'h000048}, sampled);
+      scan_user1({1'b1, 8'h02, 24'd0}, sampled);
+      ack_stall = 1'b1;
+      scan_user1({1'b0, 32'h2468ACE0}, sampled);
+      if (!wb_cyc || !status[3]) $fatal(1, "missing write for early CS snapshot");
+      capture_user2(1'b1, 1'b1, sampled);
+      capture_user2(1'b0, 1'b1, sampled);
+      if (sampled[3] || ram.mem[18] !== 32'h2468ACE0)
+         $fatal(1, "early CS failed to refresh snapshot after ACK");
       scan_user1({1'b1, 8'h04, 24'd0}, sampled);
       if (status[6:0] !== 7'h10) $fatal(1, "HOLD did not clear sticky errors");
       scan_user1({1'b1, 8'h05, 24'd0}, sampled);
