@@ -96,4 +96,14 @@
 
 USER2 与 USER1 共用 `SCAN_SHIFT`，首个下降事件后才允许右移，保留一次性状态快照。基线 `2b891f4`，详见[详细修改说明书](USER2首次下降沿启动移位功能点详细修改说明书.md)。原版在 8 位和 33 位提前 CS 测试中均漏掉 OVERFLOW，新版通过 Icarus 8～33 位测试和 6 组双链偏斜对比。原有 USER1 实测波形连续扫描回放 192/192 正确。
 
-Verilator 8/33 位定向测试、148/148 项边界组合和 CLI 离线 5/5 通过。Gowin 默认配置构建通过。同步桥 71 LUT、56 FF，含 RAM 控制器共 128 LUT、78 FF。整机 P&R 为 562 LUT、62 ALU、347 FF、9 BSRAM。系统时钟 Fmax 51.977 MHz，目标 27 MHz。本地交付目录为 `release/v0.0.8/`。未上板，后续应验证 USER2 状态、连续下载和回读。一级采样和 Pause-DR 限制仍在。
+Verilator 8/33 位定向测试、148/148 项边界组合和 CLI 离线 5/5 通过。Gowin 默认配置构建通过。同步桥 71 LUT、56 FF，含 RAM 控制器共 128 LUT、78 FF。整机 P&R 为 562 LUT、62 ALU、347 FF、9 BSRAM。系统时钟 Fmax 51.977 MHz，目标 27 MHz。本地交付目录为 `release/v0.0.8/`。单板验证结果见下节。一级采样和 Pause-DR 限制仍在。
+
+### 2026-12-27 · v0.0.8 单板验证
+
+使用 `v0.0.8`（`0b0ec7a`）的 `release/v0.0.8/project.fs`，SHA-256 为 `A86CE64BBB10E4054A51D079A88221649C9F0191C23E847DBA50933CC481DECA`。通过通道 0 在 Tang Nano 4K（GW1NSR-4C，ID `0x0100981B`）完成 SRAM Program and Verify，2.5 MHz，耗时 4.24 秒。未写 Flash。
+
+运行 `script/test_tangnano4k_jtag_word_loader_board.ps1 -Bitstream release/v0.0.8/project.fs -Channel 0`。冒烟测试覆盖 8 个字，包括 `0x0000` 和 `0x3FFC`，读写及原值恢复通过，耗时 0.970 秒。随后 16 KiB 测试图样覆盖全 RAM，4096 个字逐字节回读一致，加载流程耗时 1.335 秒。HOLD、WRITE、READBACK、RESUME 分别读到 `0x10`、`0x30`、`0x10`、`0x00`。
+
+追加 USER2 对齐测试。分别在 HOLD、`SET_ADDR(3)` 引发地址错误、再次 HOLD 清错、设置地址 0 后进入 WRITE 模式（不发数据）、恢复 SERV 后，选择 USER2 并分 8 批连续读取，每批 32 个完整 8 位 DR 帧。五组依次为 `0x10`、`0x12`、`0x10`、`0x30`、`0x00`，共 1280/1280 与预期相符。地址错误时 bit 1 保持为 1，未错移到 bit 0。未在板上强制产生 OVERFLOW=1 或人为控制 CS 偏斜。标称 TCK 1 MHz，未测物理频率或亚稳态。结束时 SERV 已恢复，RAM 留有全量测试图样。
+
+日志保存在 `build/jtag_word_loader_cli_logs/board-{program,smoke,load,user2}-20261227-002101.log`。
