@@ -17,7 +17,7 @@
 
 ## 验证状态
 
-- 源项目记录的 2026-12-01 USER1 末位标记定向 Verilator 仿真通过；最终位流对五种完整 16 KiB 数据模式和最高 RAM 地址 `0x3FFC` 做过板级逐字读回验证。结果详见 [`TangNano4K单核SERV_JTAG_RAM装载进展.md`](TangNano4K单核SERV_JTAG_RAM装载进展.md) 与 [`known_failures.md`](known_failures.md)。
+- 源项目记录的 2026-12-01 USER1 末位标记定向 Verilator 仿真通过；最终位流对五种完整 16 KiB 数据模式和最高 RAM 地址 `0x3FFC` 做过板级逐字读回验证。结果详见 [`TangNano4K单核SERV_JTAG_RAM装载进展.md`](../3party/doc/TangNano4K单核SERV_JTAG_RAM装载进展.md) 与 [`known_failures.md`](known_failures.md)。
 - 源项目记录的 1-bit SERV、压缩指令、27 MHz Dhrystone 三轮实板测量和 16 KiB 下载测试也保留在进展文档中。
 - 2026-12-01 在本独立副本内重新验证：PC CLI 离线测试 5/5 通过；USER1 末位标记 Verilator 仿真通过；RAM read/continuation testbench 通过；SERV W=1、COMPRESS=1 系统集成仿真通过；通用例化示例 Icarus elaboration 通过；FuseSoC `--cores-root . run --setup --target=tangnano4k servant` 成功展开 Gowin 工程输入。
 - 2026-12-01 在本副本目录重新完成样例 Gowin 构建：SERV W=1、COMPRESS=1、CSR=0、27 MHz、JTAG 同步采样开启。`JTAG_TCK_DELAY_STAGES=8` 只是参数值；同步采样分支不实例化 LUT 延迟链。综合层级报告中 `jtag_loader` 累计 201 LUT、203 FF；其中 `system_clock_sampler.loader_ip` 含 RAM controller 累计 201 LUT、203 FF。整机 P&R 报告为 804 LUT、43 ALU、461 FF、9/10 BSRAM。原默认安全位开启，Operation 4 因而无法校验；现已在构建脚本加入 `-SecurityBit` 参数并默认关闭。关闭安全位重建的位流位于 `build/handoff_sample_w1_rvc_27mhz_security_off/tangnano4k/`，SHA-256 `0295B4E7A17DA49F7C1325EED7B970DDD078FD4AC765E0A0F0723BB3B2634396`。Programmer SRAM Program and Verify 通过；新建板级 JTAG 冒烟脚本覆盖地址 `0x0000` 与 `0x3FF0..0x3FFC` 的 8 个环回模式，先保存并恢复原 RAM 内容，USER2 状态及 SERV 恢复均通过，耗时 1.010 秒。随后 `examples/samples/blinky.bin` 下载 11 个 word 并逐 word 读回匹配，用时 0.606 秒。P&R 仍报 TCK 未约束 TA1132，未作时序签核；只写配置 SRAM 和 SERV RAM，未写 Flash。日志和安全位失败记录见 [`known_failures.md`](known_failures.md)。
@@ -87,3 +87,7 @@
 同一位流、标称 1 MHz TCK，运行 10 轮全 RAM 压力测试。全零、全一、交替位、地址图样、固定种子随机图样各 10 次，50/50 写入和读回匹配，共校验 800 KiB（204800 words）。末字边界检查 10/10 通过。每次全量写读平均 1.071 秒，范围 1.027～1.448 秒。USER2 状态检查均通过。
 
 日志位于 `build/jtag_word_loader_stress/v007_10rounds/`。脚本结束后 SERV 保持 HOLD，RAM 留有测试数据。未写 Flash。此测试未测量物理 TCK 或亚稳态。
+
+### 2026-12-26 · v0.0.7 高云用户接口时序评估
+
+基线 `f781bb2`，独立采样实验 `exp/user1_scope_20261225`（`6da614b`）。[时序说明与同步设计评估](高云GW_JTAG用户接口时序说明与同步设计评估.md) 汇总了 100 帧 USER1 实测。连续 33 位回放 192/192 正确，暂停 7 位后续移 26 位的 16 次回放均提交残帧。当前 CLI 保持连续扫描。USER2 在人为构造的 CS 提前跨拍条件下可漏掉首位，尚无板上故障证据。后续优先验证 USER2 对齐和输入同步可靠性，接入其他主机前需处理 Pause-DR。此次只更新文档，未更改 RTL 或重新配置单板。

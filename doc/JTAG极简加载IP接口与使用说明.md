@@ -1,6 +1,6 @@
 # JTAG 极简 RAM 加载 IP 接口与使用说明
 
-- 日期：2026-11-29
+- 2026-12-26 按 v0.0.7 核对高云同步路径，详见[高云 GW_JTAG 用户接口时序说明与同步设计评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
 - 状态：接口说明与可复用 RTL 已整理；以文末验证记录为准，不代表任意 FPGA PHY 或 Wishbone 从设备均已实板验证。
 - 适用实现：固定 33-bit USER1 扫描协议、32-bit Wishbone-like 单字 RAM 访问、USER2 8-bit 状态字。
 
@@ -11,7 +11,8 @@
 | `SRC/Async/jtag_user1_word_loader_core.v` | USER1/USER2 扫描寄存器、TCK 与系统时钟间单 token 握手、命令模式和状态 | 否 |
 | `SRC/jtag_user1_word_loader_ram.v` | 解码 token、24-bit byte 地址、32-bit RAM Wishbone-like 读写、地址累加及错误输出 | 否 |
 | `SRC/Async/jtag_user1_word_loader_ip.v` | 将扫描 core 与 RAM controller 合成一个可复用模块 | 否 |
-| `SRC/gw_jtag_user1_word_loader.v` | `GW_JTAG` TAP 与通用 IP 的 Gowin 适配层，含当前板测用的 8 级 TCK LUT 延迟 | 是 |
+| `SRC/jtag_user1_word_loader_sync_ip.v` | 默认同步桥，在系统域采样 TCK 和用户端口，处理 USER1/USER2 及 RAM 控制 | 否 |
+| `SRC/gw_jtag_user1_word_loader.v` | `GW_JTAG` 适配层，默认选择同步桥，异步备选分支使用 8 级 TCK LUT 延迟 | 是 |
 | `SRC/servant_tangnano4k_word_loader.v` | Tang Nano 4K 示例集成：时钟/复位、SERV hold、RAM 共享和 Gowin 适配 | 是 |
 | `examples/jtag_user1_word_loader_ip_example.v` | 无厂商依赖的最小封装示例：TAP、RAM master 和 SERV reset 接线 | 否 |
 | `script/tangnano4k_jtag_word_loader.py` | FTDI D2XX/MPSSE 主机端 `.bin` 加载、读回比较及状态检查 | 否（主机运行需 D2XX） |
@@ -20,7 +21,7 @@
 
 ## 2. 通用 RTL 接口
 
-顶层：`jtag_user1_word_loader_ip #(.MEM_BYTES(16384))`。
+通用异步示例顶层为 `jtag_user1_word_loader_ip #(.MEM_BYTES(16384))`。高云板级默认使用 `jtag_user1_word_loader_sync_ip`。下表标出两者的时序差别。
 
 ### JTAG 扫描侧
 
@@ -28,7 +29,7 @@
 |---|---|---|
 | `i_jtag_tck` | in | JTAG DR 移位时钟；由 PHY 输出 |
 | `i_jtag_tdi` | in | 当前 DR 扫描输入位 |
-| `i_jtag_capture_shift` | in | USER1/USER2 被选中且 TAP 处于 Capture-DR 或 Shift-DR 时有效 |
+| `i_jtag_capture_shift` | in | 扫描窗口，配合 USER1/USER2 选择使用。高云 USER1 实测在进入 Shift-DR 时拉高，离开时拉低，末位仍有效 |
 | `i_jtag_update` | in | USER1/USER2 被选中且 TAP 处于 Update-DR 时有效；完整 USER1 token 在此提交 |
 | `i_jtag_user1` | in | 当前 IR 选择 USER1（Gowin实现值 `0x42`） |
 | `i_jtag_user2` | in | 当前 IR 选择 USER2（Gowin实现值 `0x43`） |
@@ -47,7 +48,7 @@
 | `o_wb_sel[3:0]` | out | 固定 `4'b1111`，每次访问完整 32-bit word |
 | `o_wb_we` | out | 1 为写，0 为读 |
 | `o_wb_cyc` | out | 当前单字访问请求；地址、方向、写数据在请求完成前保持稳定 |
-| `i_wb_rdt[31:0]` | in | 读数据，在 ACK 被采样时锁存 |
+| `i_wb_rdt[31:0]` | in | 同步版直接从 RAM 输出装载扫描字，数据须稳定到下一次被接受的 USER1 捕获完成。异步示例在读 ACK 时缓存 |
 | `i_wb_ack` | in | 当前请求成功完成 |
 | `i_wb_error` | in | 当前请求错误完成；优先于 ACK 处理 |
 | `o_serv_hold` | out | 高有效 SERV 挂起请求；由系统集成层连接到 CPU reset/enable |
@@ -55,7 +56,7 @@
 
 该总线是项目内精简的 Wishbone-like master：没有 `STB`/`CTI`/`BTE`，一次只允许一个 word 访问。接普通 Wishbone Classic 从设备时，将 `STB` 接 `CYC`，并确保单个 ACK/ERR 响应有效到控制器采样。控制器只在挂起周期 `wb_cycle_pending` 后采样 ACK/ERR；从设备不要只在 CYC 首次拉高的同一边沿产生一个已经消失的 ACK 脉冲。建议从设备在请求被识别后寄存应答，保持到请求完成。
 
-地址是 24-bit byte address，必须 4-byte 对齐且小于 `MEM_BYTES`。对 16 KiB RAM，合法范围为 `0x000000` 到 `0x003FFC`。每次已 ACK 的读/写后，内部串行地址累加器加 4。`MEM_BYTES` 应设为正数且不超过 `0x01000000`；此参数没有自动推断 RAM 大小的机制，必须与集成的实际可访问区一致。
+地址是 24-bit byte address，必须 4-byte 对齐且小于 `MEM_BYTES`。对 16 KiB RAM，合法范围为 `0x000000` 到 `0x003FFC`。每次递增一个 word，对应字节地址加 4。同步版写 ACK 后递增，读 ACK 后先登记待递增，等下一次被接受的 USER1 捕获完成再递增。异步示例读写均在 ACK 后递增。`MEM_BYTES` 应设为正数且不超过 `0x01000000`，并与实际可访问区一致。
 
 ### SERV 与 RAM 的集成责任
 
@@ -161,7 +162,7 @@ python script/tangnano4k_jtag_word_loader.py --help
 
 1. 将 `jtag_user1_word_loader.core` 所在目录加入 FuseSoC library 搜索路径。使用 `fusesoc core-info stonechs:serv:jtag_user1_word_loader:0.1.0` 查看 core 元数据；将该 core 作为依赖加入 SoC 工程，或把 `core.v`、`ram.v`、`ip.v` 三个文件加入已有工程。该通用 RTL core 本身不指定 FPGA flow/tool，因此不能单独以 `fusesoc run` 构建位流。
 2. 若已有 JTAG PHY，实例化 `jtag_user1_word_loader_ip`，将 TAP 的 DR qualifiers、USER1/USER2 选择和 TDO 对接，并按端口表连接系统时钟、复位和总线。
-3. 若目标为 Gowin 且可用 `GW_JTAG`，可复用 `gw_jtag_user1_word_loader`。当前封装把 `GW_JTAG` 与通用 IP 集成，但含 Tang Nano 4K 已有的八级 LUT 延迟链；其他器件/时钟/布线不可默认照搬，先验证 TDI/TCK 采样关系和 TDO 时序。
+3. 若目标为 Gowin 且可用 `GW_JTAG`，可复用 `gw_jtag_user1_word_loader`。默认 `USE_SYSCLK_TCK=1`，USER1/USER2 共用系统时钟采样链。换器件、时钟或布线后应重新验证 TDI/TCK 采样关系和 TDO 时序。
 4. 将 `o_serv_hold`、总线仲裁和 RAM 读数据接入目标 SoC；确认请求期间地址和控制稳定，ACK/ERR 方式匹配本控制器。
 5. 使用兼容协议的主机软件。现有 Python CLI 的 D2XX/MPSSE 命令按 Tang Nano 4K 板载 BL702 行为编写；其他 FTDI桥接固件或 JTAG 控制器需移植 PHY 命令层，不能只换 DLL 就认为兼容。
 6. 先跑仿真及综合，再检查目标板 USER1/USER2 ID/读写回环、USER2 溢出与错误位、SERV hold/resume、最大数据映像耗时。
@@ -169,7 +170,7 @@ python script/tangnano4k_jtag_word_loader.py --help
 ## 6. 当前验证边界与已知限制
 
 - 通用 RTL 是 PHY-independent 的协议/总线逻辑，不意味着其 TCK 输入已有跨厂商时序认证。厂商 TAP 原语、扫描时序、电气属性和 I/O 约束仍由集成方验证。
-- Gowin 封装复用现有板测的八级 LUT TCK 延迟。它针对当前板卡和已有配置，不是通用 CDC 方案，也没有 TA1132 相关时序警告的正式约束豁免。
+- v0.0.7 同步版要求 USER1 连续移完 33 位、USER2 连续读完配置位宽。帧内进入 Pause-DR 再恢复会导致 USER1 提交残帧。一级采样仍有跨时钟域风险，详见[时序评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
 - 总线为单 outstanding、CYC-only Wishbone-like；它不是完整 Wishbone B4 master。
 - 开环 CLI 每条 token scan 后固定插入 32 个空闲 TCK，不具备 host backpressure。系统侧忙时会丢 token 并由 USER2 sticky 标志报告。
 - `MEM_BYTES` 只限制 loader 访问；集成层还必须确认对应 RAM 真正存在且仲裁安全。

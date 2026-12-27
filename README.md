@@ -5,6 +5,7 @@ Tang Nano 4K USER1 JTAG RAM loader 与可复用 RTL IP 的独立整理副本。�
 ## 快速入口
 
 - [`doc/JTAG极简加载IP接口与使用说明.md`](doc/JTAG极简加载IP接口与使用说明.md)：接口、协议、USER2 状态和 CLI 操作说明。
+- [高云 GW_JTAG 用户接口时序说明与同步设计评估](doc/高云GW_JTAG用户接口时序说明与同步设计评估.md) 对照标准 TAP 和板上实测。v0.0.7 要求 USER1 连续扫描 33 位，不支持帧内 Pause-DR 续传。
 - [`examples/jtag_user1_word_loader_ip_example.v`](examples/jtag_user1_word_loader_ip_example.v)：无 Gowin 原语依赖的最小 IP 接线示例。
 - [`SRC/servant_tangnano4k_word_loader.v`](SRC/servant_tangnano4k_word_loader.v)：Tang Nano 4K + SERV + 16 KiB RAM 的板级顶层。
 - [`script/tangnano4k_jtag_word_loader.py`](script/tangnano4k_jtag_word_loader.py)：主机端 `.bin` 加载、逐字读回和状态检查 CLI。
