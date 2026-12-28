@@ -21,6 +21,8 @@ Tang Nano 4K USER1 JTAG RAM loader 与可复用 RTL IP 的独立整理副本。�
 python .\script\tangnano4k_jtag_word_loader.py ./examples/samples/blinky.bin
 ```
 
+上面的命令默认使用 ver1。若 FPGA 运行 ver2，请追加 `--config ver2`。若扫描长度改为 40 位，还需追加 `--user1-scan-width 40`。直接执行 Python 时，主机无法自动判断板上的协议和长度。
+
 查看选项：
 
 ```powershell
@@ -37,7 +39,7 @@ CLI 使用 Tang Nano 4K 板载 BL702 的 D2XX/MPSSE 兼容接口。输入为 1�
 python .\script\test_tangnano4k_jtag_word_loader_cli.py
 .\script\test_tangnano4k_build_config.ps1
 .\script\test_jtag_user1_word_loader_sync.ps1 -OutputDir build\sync_test
-.\script\test_jtag_user1_word_loader_sync_matrix.ps1 -OutputDir build\sync_matrix
+.\script\test_jtag_user1_word_loader_sync.ps1 -User1Protocol 2 -User1ScanWidth 33 -User2ScanWidth 8 -OutputDir build\sync_ver2
 .\script\test_tangnano4k_jtag_word_loader_system.ps1 -OutputDir build\system_test -ServWidth 1 -ServCompress 1
 ```
 
@@ -63,7 +65,11 @@ fusesoc library add GoWinJtagLoader .
 
 # 生成 SRAM 位流、Gowin 工程和资源报告
 .\script\build_tangnano4k_jtag_word_loader.ps1 -Config ver1
+.\script\build_tangnano4k_jtag_word_loader.ps1 -Config ver2
+.\script\build_tangnano4k_jtag_word_loader.ps1 -Config ver2 -JtagUser1ScanWidth 40
 ```
+
+同步配置 [ver2](script/config/ver2.psd1) 将 USER1 控制位移到最低位。控制帧中 `[1]=1` 单独选择 SET_ADDR，其他命令编号在 `[8:2]`。写入和读回数据均在 `[32:1]`。扫描长度默认和最小均为 33 位，长帧高位补零。详见[帧格式与扫描长度说明](doc/USER1_ver2帧格式与扫描长度功能点详细修改说明书.md)。
 
 | ver1 参数组 | 默认值 |
 |---|---|
@@ -72,7 +78,7 @@ fusesoc library add GoWinJtagLoader .
 | 异步备选 | `JtagTckDelayStages=8`，同步模式下不插入延迟链 |
 | 时钟和位流 | `SysClockMHz=27`、`JtagTckMHz=1.0`、`SecurityBit=0` |
 
-**新增配置**时，复制 `script/config/ver1.psd1` 为同目录下的新文件，例如 `ver2.psd1`。保留全部 11 个键，按需改值，先用 `-Config ver2 -ShowConfig` 检查。配置名以英文字母开头，可包含数字、下划线和连字符。原有命令行选项继续生效，例如 `-Config ver1 -JtagTckMHz 0.8` 仅覆盖本次构建的 TCK 约束。显式指定与配置文件相同的值仍使用原配置的交付目录。
+**新增配置**时，复制最接近的配置文件，例如复制 `script/config/ver2.psd1` 为同目录下的 `ver3.psd1`，修改后用 `-Config ver3 -ShowConfig` 检查。旧配置缺省的 `JtagUser1Protocol`、`JtagUser1ScanWidth` 分别取 1 和 33。协议 1 固定 33 位，协议 2 要求 `JtagTckSync=1`。配置名以英文字母开头，可包含数字、下划线和连字符。原有命令行选项继续生效，例如 `-Config ver1 -JtagTckMHz 0.8` 仅覆盖本次构建的 TCK 约束。显式指定与配置文件相同的值仍使用原配置的交付目录。
 
 每次构建默认在 `build/<配置名>/<时间戳>/tangnano4k/` 生成工程，也可通过 `-OutputDir` 指定新的目录。工程和交付目录均包含 `build_config.json`，记录项目版本、配置名、是否有覆盖和实际参数。
 
@@ -85,6 +91,8 @@ fusesoc library add GoWinJtagLoader .
 所有 Tang Nano 4K 构建入口默认使用 27 MHz 系统时钟；构建脚本也可用 `-SysClockMHz 54` 显式选择 54 MHz。脚本使用本机 Gowin 安装路径（可通过 `-GowinRoot` 指定），并默认按 1 MHz 约束 `tck_pad_i`（可通过 `-JtagTckMHz` 指定目标 TCK）。`-SecurityBit 0` 关闭 Gowin 配置 SRAM 的 Security Bit，使 Programmer 可执行 SRAM 回读校验；设置为 1 时位流不可读回/校验。当前跨时钟 setup/hold 路径仍需结合 CDC 结构评估；构建通过不等于时序签核、位流已下载或通过实板验证。
 
 板级验收脚本 `script/test_tangnano4k_jtag_word_loader_board.ps1` 会对 FPGA 配置 SRAM 编程，并通过 JTAG 写入/回读片内 RAM；它不写 Flash。执行前确认连接的是目标板，日志保存在 `build/`。
+
+脚本从交付目录或构建根目录的 `build_config.json` 读取协议和位数。显式参数与清单冲突会在编程前报错。单独复制位流时请一并保留清单，或用 `-Config ver2 -User1ScanWidth 33` 指定实际协议和位数。无清单、无参数时按 ver1 处理。
 
 ```powershell
 $version = (Get-Content .\VERSION -Raw).Trim()

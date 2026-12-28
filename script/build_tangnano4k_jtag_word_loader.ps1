@@ -27,7 +27,11 @@ param(
     [string]$GowinRoot = 'C:\Gowin\Gowin_V1.9.11.03_Education_x64',
     [ValidatePattern('^[a-zA-Z][a-zA-Z0-9_-]*$')]
     [string]$Config = 'ver1',
-    [switch]$ShowConfig
+    [switch]$ShowConfig,
+    [ValidateSet(1, 2)]
+    [int]$JtagUser1Protocol,
+    [ValidateRange(33, 2147483647)]
+    [int]$JtagUser1ScanWidth
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,9 +43,12 @@ if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
     throw "Unknown build configuration '$Config'. Expected $configPath"
 }
 $defaults = Import-PowerShellDataFile -LiteralPath $configPath
+# v0.0.10 profiles predate the USER1 protocol and length fields.
+if (!$defaults.ContainsKey('JtagUser1Protocol')) { $defaults.JtagUser1Protocol = 1 }
+if (!$defaults.ContainsKey('JtagUser1ScanWidth')) { $defaults.JtagUser1ScanWidth = 33 }
 $keys = @('WithCSR', 'ServWidth', 'ServCompress', 'JtagTckDelayStages', 'JtagTckSync',
           'JtagDebugTrace', 'JtagUser2ScanWidth', 'JtagWordAddrWidth', 'SysClockMHz',
-          'JtagTckMHz', 'SecurityBit')
+          'JtagTckMHz', 'SecurityBit', 'JtagUser1Protocol', 'JtagUser1ScanWidth')
 foreach ($key in $defaults.Keys) {
     if ($key -notin $keys) { throw "Unknown parameter '$key' in $configPath" }
 }
@@ -63,6 +70,12 @@ foreach ($key in $keys) {
 }
 if ($JtagDebugTrace -eq 1 -and $JtagUser2ScanWidth -ne 33) {
     throw 'JtagDebugTrace=1 requires JtagUser2ScanWidth=33.'
+}
+if ($JtagUser1Protocol -eq 1 -and $JtagUser1ScanWidth -ne 33) {
+    throw 'USER1 ver1 requires a 33-bit scan.'
+}
+if ($JtagUser1Protocol -eq 2 -and !$JtagTckSync) {
+    throw 'USER1 ver2 requires JtagTckSync=1.'
 }
 $configJson = [ordered]@{
     Config = $Config
@@ -167,6 +180,13 @@ if ($topText -notmatch "parameter JTAG_TCK_SYNC = $JtagTckSync([,\r\n])") {
 $topText = $topText -replace 'parameter JTAG_DEBUG_TRACE\s*=\s*[01]', "parameter JTAG_DEBUG_TRACE = $JtagDebugTrace"
 if ($topText -notmatch "parameter JTAG_DEBUG_TRACE = $JtagDebugTrace([,\r\n])") {
     throw 'Could not apply the requested JTAG USER1 diagnostic setting to the build top.'
+}
+foreach ($paramName in 'JTAG_USER1_PROTOCOL','JTAG_USER1_SCAN_WIDTH') {
+    $setting = if ($paramName -eq 'JTAG_USER1_PROTOCOL') { $JtagUser1Protocol } else { $JtagUser1ScanWidth }
+    $topText = $topText -replace "parameter $paramName\s*=\s*\d+", "parameter $paramName = $setting"
+    if ($topText -notmatch "parameter $paramName = $setting([,\r\n])") {
+        throw "Could not set $paramName in the build top."
+    }
 }
 $topText = $topText -replace 'parameter JTAG_USER2_SCAN_WIDTH\s*=\s*\d+', "parameter JTAG_USER2_SCAN_WIDTH = $JtagUser2ScanWidth"
 if ($topText -notmatch "parameter JTAG_USER2_SCAN_WIDTH = $JtagUser2ScanWidth([,\r\n])") {

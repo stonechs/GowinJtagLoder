@@ -337,3 +337,7 @@
 最小复现可在 v0.0.5 原测试中仅把 DUT 的 `.i_wb_rdt(wb_rdt)` 改成 `.i_wb_rdt(ack_stall ? 32'h13579BDF : wb_rdt)`，然后运行 `script/test_jtag_user1_word_loader_sync.ps1 -User2ScanWidth 8`。原有的帧末 token 稳定性检查即可报错。上述更早的逐拍报错来自新增的等待期断言。
 
 原版在空闲状态看到 Capture 就反复装入读口，直到首个同步 TCK 下降事件才检查占用。此时写数据已经改变，若 ACK 在这段时间到达还可能接纳原本应丢弃的帧。v0.0.6 在首次识别到忙时 Capture 就禁止装载、置 OVERFLOW 并进入 DROP，保持至 Update 或退出 USER1。回归覆盖读口异值、ACK 跨越整帧以及首个下降沿前释放 ACK 三种条件。
+
+## 2026-12-28 Verilator 模型启动时返回 0xC0000139
+
+v0.0.11 回归时，OSS CAD Suite 的目录排在 WinLibs 之前会使 g++ 16.2.0 编出的仿真程序启动失败。在运行测试的 PowerShell 会话执行 `$env:PATH = (Split-Path -Parent (Get-Command g++).Source) + ';' + $env:PATH` 后，相同的四份可执行文件通过 296 个用例。此调整仅作用于当前进程及其子进程。

@@ -11,6 +11,7 @@ $builder = Join-Path $fixture 'script/build_tangnano4k_jtag_word_loader.ps1'
 Copy-Item -LiteralPath (Join-Path $root 'VERSION') -Destination $fixture
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'build_tangnano4k_jtag_word_loader.ps1') -Destination $builder
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'config/ver1.psd1') -Destination $configDir
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'config/ver2.psd1') -Destination $configDir
 
 function Assert-ConfigRejected([hashtable]$Options, [string]$Pattern) {
     try { & $builder @Options -ShowConfig | Out-Null }
@@ -28,6 +29,7 @@ $expected = @{
     WithCSR=0; ServWidth=4; ServCompress=0; JtagTckDelayStages=8; JtagTckSync=1
     JtagDebugTrace=0; JtagUser2ScanWidth=8; JtagWordAddrWidth=16
     SysClockMHz=27; JtagTckMHz=1.0; SecurityBit=0
+    JtagUser1Protocol=1; JtagUser1ScanWidth=33
 }
 if ($saved.Config -ne 'ver1' -or $saved.Custom) { throw 'Unexpected default profile' }
 foreach ($key in $expected.Keys) {
@@ -39,6 +41,16 @@ if (!$custom.Custom -or $custom.Parameters.JtagTckSync -ne 0 -or
     throw 'Explicit overrides, including zero, must win over file settings'
 }
 if ((& $builder -ServWidth 4 -ShowConfig) -cne $default) { throw 'Equal values marked as custom' }
+$ver2 = & $builder -Config ver2 -ShowConfig | ConvertFrom-Json
+if ($ver2.Custom -or $ver2.Parameters.JtagUser1Protocol -ne 2 -or
+    $ver2.Parameters.JtagUser1ScanWidth -ne 33 -or $ver2.Parameters.JtagWordAddrWidth -ne 16) {
+    throw 'Unexpected ver2 defaults'
+}
+$long = & $builder -Config ver2 -JtagUser1ScanWidth 40 -ShowConfig | ConvertFrom-Json
+if (!$long.Custom -or $long.Parameters.JtagUser1ScanWidth -ne 40) { throw 'USER1 width ignored' }
+Assert-ConfigRejected @{Config='ver1'; JtagUser1ScanWidth=40} 'requires a 33-bit scan'
+Assert-ConfigRejected @{Config='ver2'; JtagUser1ScanWidth=32} 'JtagUser1ScanWidth'
+Assert-ConfigRejected @{Config='ver2'; JtagTckSync=0} 'requires JtagTckSync=1'
 
 $source = Get-Content -LiteralPath (Join-Path $configDir 'ver1.psd1') -Raw
 $testFile = Join-Path $configDir 'fixture.psd1'
@@ -58,4 +70,4 @@ Assert-ConfigRejected @{Config='fixture'} 'ServWidth'
 if ((Test-Path (Join-Path $fixture 'release')) -or (Test-Path (Join-Path $fixture 'build'))) {
     throw 'Preview created output directories'
 }
-Write-Output 'PASS build configuration: ver1, overrides, additional profile, validation, preview'
+Write-Output 'PASS build configuration: ver1, ver2, overrides, additional profile, validation, preview'

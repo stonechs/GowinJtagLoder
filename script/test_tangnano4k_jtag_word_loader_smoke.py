@@ -12,6 +12,8 @@ import time
 from tangnano4k_d2xx_user1_scan import configure, tap_reset
 from tangnano4k_gpio_jtag_loopback import DEFAULT_DLL, FTDI, ROOT, Tee
 from tangnano4k_jtag_word_loader import (
+    LoaderDevice,
+    add_protocol_args,
     IR_USER1,
     IR_USER2,
     OP_HOLD_SERV,
@@ -60,6 +62,7 @@ def assert_words(address: int, actual: list[int], expected: tuple[int, ...] | li
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    add_protocol_args(parser)
     parser.add_argument("--ftd2xx", type=Path, default=DEFAULT_DLL,
                         help=f"D2XX DLL path (default: {DEFAULT_DLL})")
     parser.add_argument("--channel", type=int, choices=(0, 1), default=0,
@@ -95,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     resume_error: Exception | None = None
     started = time.perf_counter()
     try:
-        dev = FTDI(args.ftd2xx, args.channel)
+        dev = LoaderDevice(args)
         configure(dev)
         tap_reset(dev)
         select_ir(dev, IR_USER1)

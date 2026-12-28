@@ -8,7 +8,8 @@ module jtag_user1_word_loader_ram
   #(parameter MEM_BYTES = 16384,
     parameter WORD_ADDR_WIDTH = 16,
     parameter BUFFER_READ_DATA = 1,
-    parameter DEFER_READ_ADDRESS_INCREMENT = 0)
+    parameter DEFER_READ_ADDRESS_INCREMENT = 0,
+    parameter USER1_PROTOCOL = 1)
   (input wire i_clk,
    input wire i_rst,
    input wire i_read_capture,
@@ -41,12 +42,14 @@ module jtag_user1_word_loader_ram
    reg read_address_increment_pending = 1'b0;
    reg [31:0] read_data_buffer = 32'd0;
 
-   wire token_is_control = i_token[32];
-   wire [7:0] token_opcode = i_token[31:24];
-   wire [23:0] token_address = i_token[23:0];
-   wire set_address = i_token_valid && token_is_control && token_opcode == OP_SET_ADDR;
+   wire token_is_control = USER1_PROTOCOL == 2 ? i_token[0] : i_token[32];
+   wire [23:0] token_address = USER1_PROTOCOL == 2 ? i_token[32:9] : i_token[23:0];
+   wire address_command = USER1_PROTOCOL == 2 ? i_token[1] : i_token[31:24] == OP_SET_ADDR;
+   wire read_command = USER1_PROTOCOL == 2 ? i_token[8:1] == {7'h03, 1'b0}
+                                          : i_token[31:24] == 8'h03;
+   wire set_address = i_token_valid && token_is_control && address_command;
    wire token_requests_ram = i_token_valid &&
-      (token_is_control ? token_opcode == 8'h03 : (i_write_mode || i_read_mode));
+      (token_is_control ? read_command : (i_write_mode || i_read_mode));
    wire request_is_write = !token_is_control && i_write_mode;
    wire [21:0] token_word_address = token_address[23:2];
    wire token_word_address_fits = (WORD_ADDR_WIDTH >= 22) ? 1'b1 :
@@ -73,7 +76,7 @@ module jtag_user1_word_loader_ram
    // Capture samples the current RAM output before consuming the increment.
    assign o_wb_adr = current_byte_address;
    // The USER1 mailbox remains unchanged until this transaction completes.
-   assign o_wb_dat = i_token[31:0];
+   assign o_wb_dat = USER1_PROTOCOL == 2 ? i_token[32:1] : i_token[31:0];
    assign o_data_busy = o_wb_cyc;
 
    always @(posedge i_clk) begin

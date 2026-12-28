@@ -9,10 +9,15 @@ param(
     [ValidateSet(0, 1, 2)]
     [int]$DeassertMode = 0,
     [ValidateSet(8, 33)]
-    [int]$User2ScanWidth = 33
+    [int]$User2ScanWidth = 33,
+    [ValidateSet(1, 2)]
+    [int]$User1Protocol = 1,
+    [ValidateRange(33, 2147483647)]
+    [int]$User1ScanWidth = 33
 )
 
 $ErrorActionPreference = 'Stop'
+if ($User1Protocol -eq 1 -and $User1ScanWidth -ne 33) { throw 'ver1 requires a 33-bit scan.' }
 $PSNativeCommandUseErrorActionPreference = $false
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $out = [IO.Path]::GetFullPath((Join-Path $repoRoot $OutputDir))
@@ -39,7 +44,7 @@ Push-Location $repoRoot
 try {
     $savedErrorActionPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & $verilator --cc --timing --top-module jtag_user1_word_loader_sync_tb "-GUSER2_SCAN_WIDTH=$User2ScanWidth" -Wno-fatal -Wno-TIMESCALEMOD --Mdir $obj @rtl 2>&1 | Tee-Object -FilePath $log -Append
+    & $verilator --cc --timing --top-module jtag_user1_word_loader_sync_tb "-GUSER2_SCAN_WIDTH=$User2ScanWidth" "-GUSER1_PROTOCOL=$User1Protocol" "-GUSER1_SCAN_WIDTH=$User1ScanWidth" -Wno-fatal -Wno-TIMESCALEMOD --Mdir $obj @rtl 2>&1 | Tee-Object -FilePath $log -Append
     $ErrorActionPreference = $savedErrorActionPreference
     if ($LASTEXITCODE -ne 0) { throw "Verilator failed: $LASTEXITCODE" }
     @'

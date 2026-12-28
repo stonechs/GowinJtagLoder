@@ -1,8 +1,8 @@
 # JTAG 极简 RAM 加载 IP 接口与使用说明
 
-- 2026-12-27 更新至 v0.0.8，详见[高云 GW_JTAG 用户接口时序说明与同步设计评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
+- 2026-12-28 更新至 v0.0.11，详见[高云 GW_JTAG 用户接口时序说明与同步设计评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
 - 状态：接口说明与可复用 RTL 已整理；以文末验证记录为准，不代表任意 FPGA PHY 或 Wishbone 从设备均已实板验证。
-- 适用实现：固定 33-bit USER1 扫描协议、32-bit Wishbone-like 单字 RAM 访问、USER2 8-bit 状态字。
+- 适用实现：USER1 ver1 和 ver2 扫描协议、32-bit Wishbone-like 单字 RAM 访问、USER2 8-bit 状态字。
 
 ## 1. 文件与层次
 
@@ -98,13 +98,33 @@ assign serv_reset = sys_rst | serv_hold;
 
 当 `serv_hold=1` 时，RAM mux/仲裁器选择 `loader_*` 请求；否则选择 SERV 请求。更完整的 Tang Nano 4K 示例（包括 Gowin PHY、RAM 和 SERV）见 [`SRC/servant_tangnano4k_word_loader.v`](../SRC/servant_tangnano4k_word_loader.v)。
 
-## 3. 33-bit 协议
+## 3. USER1 扫描协议
+
+主机与 FPGA 必须选用相同的协议和扫描长度，最低位先传。
+
+### ver1（默认）
 
 每个 token 是独立的 33-bit DR scan，LSB-first。`bit[32]=1` 表示控制 token，`bit[32]=0` 表示数据 token。控制 token 的 `[31:24]` 为 opcode，`[23:0]` 为参数。
 
+写数据与 TDO 回读数据均在 `[31:0]`。
+
+### ver2（同步桥）
+
+同步 IP 参数为 `USER1_PROTOCOL=2`、`USER1_SCAN_WIDTH=N`。N 默认 33，最小 33。N 大于 33 时额外的高位在最后传输，主机发送零、硬件忽略，TDO 在这些位补零。控制、写数据、读回均需连续移完 N 位。
+
+| 帧 | [32:9] | [8:2] | [1] | [0] |
+|---|---|---|---|---|
+| SET_ADDR | 24 位字节地址 | 忽略 | 1 | 1 |
+| 其他命令 | 24 位参数 | 命令编号 | 0 | 1 |
+| 写数据或有效 TDO 回读 | 数据 [31:8] | 数据 [7:1] | 数据 [0] | 0 |
+
+控制帧只看 `[1]` 判断 SET_ADDR，主机将此帧的 `[8:2]` 清零。数据帧的 `[1]` 是数据最低位。地址或参数为零时，按下表顺序各控制帧的值为 `0x03`、`0x09`、`0x0D`、`0x11`、`0x15`、`0x19`。回读时，TDO 的 `[0]` 恒为 0，`[32:1]` 为数据。N 为 33 时退出 Shift-DR 的最后一位携带数据最高位，主机必须采样。
+
+### 两版共用的命令行为
+
 | Opcode | 名称 | 行为 |
 |---:|---|---|
-| `0x01` | `SET_ADDR` | `[23:0]` 设置 24-bit byte address |
+| `0x01` | `SET_ADDR` | 设置 24 位字节地址，ver1 取 `[23:0]`，ver2 取 `[32:9]` |
 | `0x02` | `WRITE` | 进入写数据模式；后续每个数据 token 写一个 32-bit word |
 | `0x03` | `READ` | 进入读模式并立即读取当前地址的首个 word |
 | `0x04` | `HOLD_SERV` | 挂起 SERV，开始新的装载会话并清除 sticky 错误位 |
@@ -115,7 +135,7 @@ assign serv_reset = sys_rst | serv_hold;
 
 读取流程：`SET_ADDR(start)` → `READ` → N−1 个数据 token continuation → `READ_DATA_END`。`READ` 命令触发首读；每个 continuation scan 的 TDO 返回前一个已完成的 word，并在 Update-DR 后启动下一次读；结束扫描返回第 N 个 word。主机应为 continuation 与结束扫描启用 TDO 采样。N 由主机文件长度决定，FPGA 不维护事务长度。
 
-默认同步实现共用一个 33 位 USER1 扫描寄存器保存待处理 token。完整帧在同步后的 Update-DR 下降事件直接提交。首次识别到 USER1 Capture 时若仍忙，硬件保留旧 token，置位 `OVERFLOW` 并丢弃整帧，即使 ACK 在该帧内到达也不会执行新命令。主机协议不含每 token 等待。当前 CLI 在每次扫描后插入 32 个空闲 TCK。其它主机或更快 TCK 必须重新验证不会造成溢出。
+同步实现共用一个 USER1 扫描寄存器保存待处理 token。完整帧在同步后的 Update-DR 下降事件直接提交。首次识别到 USER1 Capture 时若仍忙，硬件保留旧 token，置位 `OVERFLOW` 并丢弃整帧，此时 TDO 无效。即使 ACK 在该帧内到达也不会执行新命令。主机协议不含每 token 等待。当前 CLI 在每次扫描后插入 32 个空闲 TCK。其它主机或更快 TCK 必须重新验证不会造成溢出。
 
 ### USER2 状态位
 
@@ -134,7 +154,7 @@ USER2 IR=`0x43`，单次 8-bit DR scan 移出一个完整状态字节，bit 0 �
 
 Sticky 错误在复位或新的、已被接受的 `HOLD_SERV` 时清除。若 HOLD 因忙而丢弃，不会清除旧状态。默认同步实现复用 USER1 的 TCK 和 Capture/Shift 采样链。USER2 在每帧扫描窗口开始时只锁存一次状态，TDO 必须在 GW_JTAG 的 TCK 下降沿前稳定。v0.0.8 起，USER2 与 USER1 共用移位阶段控制，首个下降事件后才允许后续上升事件右移。即使 RAM 在首个下降沿前完成应答，本帧也保留原快照。
 
-同步 USER2 为只读链，移位时高位补零，超出配置宽度继续移位也只返回零。33 位调试模式仍输出 USER1 高 25 位和含 Update 翻转位的状态字。异步备选实现仍通过 TCK 域状态同步器回读。
+同步 USER2 为只读链，移位时高位补零，超出配置宽度继续移位也只返回零。33 位调试模式输出 USER1 原始帧的 `[32:8]`和含 Update 翻转位的状态字。异步备选实现仍通过 TCK 域状态同步器回读。
 
 ## 4. PC CLI 使用
 
@@ -149,6 +169,8 @@ python script/tangnano4k_jtag_word_loader.py path\to\program.bin
 ```text
 --ftd2xx <path>   D2XX DLL 路径；默认值来自 tangnano4k_gpio_jtag_loopback.py
 --channel {0,1}   FTDI 通道；默认 0（板载 USB Debugger 的 JTAG 通道）
+--config {ver1,ver2}  与当前位流匹配的 USER1 协议，默认 ver1
+--user1-scan-width N  与当前位流匹配的 USER1 位数，默认 33
 --log <path>      日志文件；默认写入 build/jtag_word_loader_cli_logs/
 ```
 
@@ -172,7 +194,7 @@ python script/tangnano4k_jtag_word_loader.py --help
 ## 6. 当前验证边界与已知限制
 
 - 通用 RTL 是 PHY-independent 的协议/总线逻辑，不意味着其 TCK 输入已有跨厂商时序认证。厂商 TAP 原语、扫描时序、电气属性和 I/O 约束仍由集成方验证。
-- v0.0.8 同步版要求 USER1 连续移完 33 位、USER2 连续读完配置位宽。帧内进入 Pause-DR 再恢复会导致 USER1 提交残帧。一级采样仍有跨时钟域风险，详见[时序评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
+- 同步版要求 USER1 和 USER2 分别连续移完各自的配置位宽。帧内进入 Pause-DR 再恢复会导致 USER1 提交残帧。一级采样仍有跨时钟域风险，详见[时序评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
 - 总线为单 outstanding、CYC-only Wishbone-like；它不是完整 Wishbone B4 master。
 - 开环 CLI 每条 token scan 后固定插入 32 个空闲 TCK，不具备 host backpressure。系统侧忙时会丢 token 并由 USER2 sticky 标志报告。
 - `MEM_BYTES` 只限制 loader 访问；集成层还必须确认对应 RAM 真正存在且仲裁安全。
@@ -180,6 +202,8 @@ python script/tangnano4k_jtag_word_loader.py --help
 - 本次重构需分别记录通用 RTL 仿真、Tang Nano 4K 工程构建/综合与实板验证；某一项通过不代表其它项通过。
 
 ## 7. 验证记录
+
+- v0.0.11 的两版仿真和构建结果见[项目状态](project_status.md)。ver2 未上板。
 
 - Icarus Verilog：`iverilog -g2012 -s jtag_user1_word_loader_ip SRC/Async/jtag_user1_word_loader_core.v SRC/jtag_user1_word_loader_ram.v SRC/Async/jtag_user1_word_loader_ip.v` elaboration 通过。
 - 集成仿真：`script/test_tangnano4k_jtag_word_loader_system.ps1 -OutputDir build/jtag_ip_api_system_sim -ServWidth 4` 通过；Verilator 5.055 devel、WinLibs G++ 16.2.0。

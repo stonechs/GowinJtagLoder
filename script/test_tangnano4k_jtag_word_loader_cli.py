@@ -7,12 +7,76 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tangnano4k_jtag_word_loader as loader  # noqa: E402
 
 
 class LoaderCliTests(unittest.TestCase):
+    def shift_dr(self, command: bytes, tdo: int) -> tuple[int, int, bytes]:
+        """Replay MPSSE bit operations independently of the frame packer."""
+        self.assertEqual(command[:3], b"\x4B\x02\x01")
+        bits = tdi = 0
+        rx = bytearray()
+        for offset in range(3, len(command), 3):
+            op, length, data = command[offset:offset + 3]
+            self.assertIn(op, (0x1B, 0x3B, 0x6B))
+            self.assertLess(length, 8)
+            count = length + 1
+            mask = (1 << count) - 1
+            if op == 0x6B:
+                self.assertEqual((count, data & 0x7F), (1, 1))
+                data >>= 7
+            tdi |= (data & mask) << bits
+            if op != 0x1B:
+                rx.append(((tdo >> bits) & mask) << (8 - count))
+            bits += count
+            if op == 0x6B:
+                self.assertEqual(command[offset+3:offset+6], b"\x4B\x01\x01")
+                return bits, tdi, bytes(rx)
+        self.fail("no Exit1-DR bit")
+
+    def test_ver2_wire_format(self) -> None:
+        vectors = [(loader.control_token(op), raw)
+                   for op, raw in enumerate((3, 9, 13, 17, 21, 25), start=1)]
+        vectors += [(loader.control_token(1, 0x123456), 0x2468AC03),
+                    (loader.control_token(1, 0x800000), 0x100000003),
+                    (loader.data_token(1), 2), (loader.data_token(0xFFFFFFFF), 0x1FFFFFFFE)]
+        for width in (33, 34, 40, 65):
+            fmt = loader.User1Format(2, width)
+            for token, expected in vectors:
+                for sample in (False, True):
+                    command, size = loader.encode_scan(token, sample, fmt)
+                    for word in (0, 1, 0xA5C39E71, 0x80000000, 0xFFFFFFFF):
+                        bits, tdi, rx = self.shift_dr(command, word << 1)
+                        self.assertEqual((bits, tdi, len(rx)), (width, expected, size))
+                        if sample:
+                            self.assertEqual(loader.decode_scan_word(rx, fmt), word)
+
+    def test_ver2_mixed_batch(self) -> None:
+        for width in (33, 40):
+            dev = Mock(user1=loader.User1Format(2, width))
+            tokens = [(loader.control_token(3), False), (0, True), (loader.control_token(6), True)]
+            commands, sizes, sampled = next(loader.scan_batch(tokens, fmt=dev.user1))
+            self.assertEqual(sampled, (False, True, True))
+            responses = bytearray()
+            for (token, sample), word in zip(tokens, (0, 0x80000001, 0x7FFFFFFF)):
+                command, _ = loader.encode_scan(token, sample, dev.user1)
+                responses.extend(self.shift_dr(command, word << 1)[2])
+            self.assertEqual(len(responses), sum(sizes))
+            dev.queue_size.return_value = len(responses)
+            dev.read_exact_queued.return_value = bytes(responses)
+            self.assertEqual(loader.transfer_scans(dev, tokens), [None, 0x80000001, 0x7FFFFFFF])
+            dev.write.assert_called_once_with(commands)
+
+    def test_invalid_framing(self) -> None:
+        for version, width in ((1, 34), (2, 32), (2, 17), (3, 33)):
+            with self.assertRaises(ValueError):
+                loader.User1Format(version, width)
+        with self.assertRaisesRegex(ValueError, "bit 0"):
+            loader.decode_scan_word(bytes([2]) + bytes(8), loader.User1Format(2))
+
     def test_image_alignment_and_limits(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "program.bin"

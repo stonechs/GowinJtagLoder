@@ -6,7 +6,9 @@ module jtag_user1_word_loader_sync_ip
   #(parameter MEM_BYTES = 16384,
     parameter WORD_ADDR_WIDTH = 16,
     parameter USER2_SCAN_WIDTH = 8,
-    parameter DEBUG_TRACE = 0)
+    parameter DEBUG_TRACE = 0,
+    parameter USER1_PROTOCOL = 1,
+    parameter USER1_SCAN_WIDTH = 33)
   (input wire i_sys_clk,
    input wire i_rst,
    input wire i_jtag_tck,
@@ -42,9 +44,14 @@ module jtag_user1_word_loader_sync_ip
    localparam [1:0] SCAN_IDLE = 2'd0, SCAN_SHIFT = 2'd1,
                     SCAN_COMPLETE = 2'd2, SCAN_DROP = 2'd3;
    reg [1:0] scan_phase = SCAN_IDLE;
-   // USER1 共用一个 33 位寄存器：上升事件后右移以准备下一位 TDO，
+   // USER1 共用一个扫描寄存器：上升事件后右移以准备下一位 TDO，
    // 下降事件只把已稳定的 TDI 写入最高位。两种事件不会同时发生。
-   reg [32:0] scan_shift_user1 = 33'd0;
+   reg [USER1_SCAN_WIDTH-1:0] scan_shift_user1 = {USER1_SCAN_WIDTH{1'b0}};
+   // In ver2 bit 1 selects SET_ADDR exclusively. Other commands use [8:2].
+   wire is_control = USER1_PROTOCOL == 2 ? scan_shift_user1[0] : scan_shift_user1[32];
+   wire is_set_addr = USER1_PROTOCOL == 2 && scan_shift_user1[1];
+   wire [7:0] opcode = USER1_PROTOCOL == 2 ? {1'b0, scan_shift_user1[8:2]}
+                                         : scan_shift_user1[31:24];
    // USER2 is a read-only snapshot. Zero fill trims constant padding bits.
    reg user2_sync_sys = 1'b0;
    reg user2_active_sys = 1'b0;
@@ -63,6 +70,7 @@ module jtag_user1_word_loader_sync_ip
    wire [32:0] user2_capture_word = DEBUG_TRACE ?
       {scan_shift_user1[32:8], o_status} : {25'd0, o_status};
    wire [31:0] read_data;
+   wire [32:0] read_frame = USER1_PROTOCOL == 2 ? {read_data, 1'b0} : {1'b0, read_data};
    wire data_busy;
    wire address_error_set;
    wire wb_error_set;
@@ -101,7 +109,7 @@ module jtag_user1_word_loader_sync_ip
          user2_active_sys <= 1'b0;
          scan_shift_user2_sys <= {USER2_SCAN_WIDTH{1'b0}};
          scan_phase <= SCAN_IDLE;
-         scan_shift_user1 <= 33'd0;
+         scan_shift_user1 <= {USER1_SCAN_WIDTH{1'b0}};
          serv_hold <= 1'b0;
          write_mode <= 1'b0;
          read_mode <= 1'b0;
@@ -128,11 +136,12 @@ module jtag_user1_word_loader_sync_ip
 
          // Prepare TDO before the first fall consumes the read address.
          if (load_read_data)
-            scan_shift_user1 <= {1'b0, read_data};
+            scan_shift_user1 <= {{(USER1_SCAN_WIDTH-33){1'b0}}, read_frame};
          else if (user1_shifting) begin
-            if (tck_rise_sys) scan_shift_user1[31:0] <= scan_shift_user1[32:1];
+            if (tck_rise_sys)
+               scan_shift_user1[USER1_SCAN_WIDTH-2:0] <= scan_shift_user1[USER1_SCAN_WIDTH-1:1];
             // The first fall after Shift still receives the final TDI bit.
-            if (tck_fall_sys) scan_shift_user1[32] <= tdi_sync_sys;
+            if (tck_fall_sys) scan_shift_user1[USER1_SCAN_WIDTH-1] <= tdi_sync_sys;
          end
 
          // Reject the whole frame even if ACK arrives before its first fall.
@@ -154,17 +163,17 @@ module jtag_user1_word_loader_sync_ip
          if (address_error_set) address_error <= 1'b1;
          if (wb_error_set) wb_error <= 1'b1;
 
-         if (token_valid && scan_shift_user1[32]) begin
-            write_mode <= scan_shift_user1[31:24] == OP_WRITE;
-            read_mode <= scan_shift_user1[31:24] == OP_READ;
-            case (scan_shift_user1[31:24])
-               OP_HOLD_SERV: begin
+         if (token_valid && is_control) begin
+            write_mode <= !is_set_addr && opcode == OP_WRITE;
+            read_mode <= !is_set_addr && opcode == OP_READ;
+            case ({is_set_addr, opcode})
+               {1'b0, OP_HOLD_SERV}: begin
                   serv_hold <= 1'b1;
                   address_error <= 1'b0;
                   wb_error <= 1'b0;
                   overflow <= 1'b0;
                end
-               OP_RESUME_SERV: serv_hold <= 1'b0;
+               {1'b0, OP_RESUME_SERV}: serv_hold <= 1'b0;
                default: begin end
             endcase
          end
@@ -172,10 +181,11 @@ module jtag_user1_word_loader_sync_ip
    end
 
    jtag_user1_word_loader_ram #(.MEM_BYTES(MEM_BYTES),
+      .USER1_PROTOCOL(USER1_PROTOCOL),
       .WORD_ADDR_WIDTH(WORD_ADDR_WIDTH), .BUFFER_READ_DATA(0),
       .DEFER_READ_ADDRESS_INCREMENT(1)) ram_controller (
       .i_clk(i_sys_clk), .i_rst(i_rst), .i_read_capture(read_capture_start),
-      .i_token(scan_shift_user1),
+      .i_token(scan_shift_user1[32:0]),
       .i_token_valid(token_valid), .i_write_mode(write_mode),
       .i_read_mode(read_mode), .o_wb_adr(o_wb_adr),
       .o_wb_dat(o_wb_dat), .o_wb_sel(o_wb_sel), .o_wb_we(o_wb_we),

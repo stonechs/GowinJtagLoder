@@ -1,6 +1,6 @@
 `default_nettype none
 
-// Gowin GW_JTAG front end for the reusable 33-bit USER1 RAM loader IP.
+// Gowin GW_JTAG front end for the reusable USER1 RAM loader IP.
 module gw_jtag_user1_word_loader
   #(parameter MEM_BYTES = 16384,
     parameter WORD_ADDR_WIDTH = 16,
@@ -8,7 +8,9 @@ module gw_jtag_user1_word_loader
     parameter TCK_DELAY_STAGES = 8,
     // Selects USER1/USER2 system-clock oversampling; the raw GW_JTAG TCK is not delayed.
     parameter USE_SYSCLK_TCK = 1,
-    parameter DEBUG_TRACE = 0)
+    parameter DEBUG_TRACE = 0,
+    parameter USER1_PROTOCOL = 1,
+    parameter USER1_SCAN_WIDTH = 33)
   (input wire i_sys_clk,
    input wire i_rst,
    input wire tck_pad_i,
@@ -50,6 +52,8 @@ module gw_jtag_user1_word_loader
       if (USE_SYSCLK_TCK) begin: system_clock_sampler
          jtag_user1_word_loader_sync_ip #(.MEM_BYTES(MEM_BYTES),
             .WORD_ADDR_WIDTH(WORD_ADDR_WIDTH),
+            .USER1_PROTOCOL(USER1_PROTOCOL),
+            .USER1_SCAN_WIDTH(USER1_SCAN_WIDTH),
             .USER2_SCAN_WIDTH(USER2_SCAN_WIDTH),
             .DEBUG_TRACE(DEBUG_TRACE)) loader_ip (
             .i_sys_clk(i_sys_clk), .i_rst(i_rst),

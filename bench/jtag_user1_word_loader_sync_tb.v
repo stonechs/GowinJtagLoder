@@ -2,7 +2,9 @@
 `default_nettype none
 module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
                                        parameter MEM_BYTES = 16384,
-                                       parameter WORD_ADDR_WIDTH = 16);
+                                       parameter WORD_ADDR_WIDTH = 16,
+                                       parameter USER1_PROTOCOL = 1,
+                                       parameter USER1_SCAN_WIDTH = 33);
    localparam RAM_WORDS = MEM_BYTES / 4;
    localparam LIMIT_WORDS = RAM_WORDS < (1 << WORD_ADDR_WIDTH) ?
                             RAM_WORDS : (1 << WORD_ADDR_WIDTH);
@@ -29,7 +31,9 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
    reg release_in_capture = 1'b0;
    reg expect_drop = 1'b0;
    reg forbid_request = 1'b0;
-   reg [32:0] held_token = 33'd0;
+   reg [USER1_SCAN_WIDTH-1:0] held_token;
+   reg [6:0] addr_reserved = 0;
+   wire [31:0] held_data = USER1_PROTOCOL == 2 ? held_token[32:1] : held_token[31:0];
    reg [32:0] sampled;
    integer bit_index;
    integer cycles;
@@ -42,7 +46,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
       if (forbid_request && wb_cyc)
          $fatal(1, "out-of-range request reached RAM at %08x", wb_adr);
       if (expect_drop && wb_cyc &&
-          (!wb_we || wb_adr !== 32'h40 || wb_sel !== 4'hf || wb_dat !== held_token[31:0]))
+          (!wb_we || wb_adr !== 32'h40 || wb_sel !== 4'hf || wb_dat !== held_data))
          $fatal(1, "pending write changed before ACK: addr=%08x data=%08x", wb_adr, wb_dat);
       if (expect_drop && (dut.token_valid || dut.scan_shift_user1 !== held_token))
          $fatal(1, "dropped scan modified or submitted the pending token");
@@ -73,6 +77,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
    end
 
    jtag_user1_word_loader_sync_ip #(.MEM_BYTES(MEM_BYTES), .WORD_ADDR_WIDTH(WORD_ADDR_WIDTH),
+      .USER1_PROTOCOL(USER1_PROTOCOL), .USER1_SCAN_WIDTH(USER1_SCAN_WIDTH),
       .USER2_SCAN_WIDTH(USER2_SCAN_WIDTH), .DEBUG_TRACE(USER2_SCAN_WIDTH == 33)) dut (
       .i_sys_clk(sys_clk), .i_rst(rst), .i_jtag_tck(tck),
       .i_jtag_tdi(tap_tdi), .i_jtag_capture_shift(capture_shift),
@@ -95,7 +100,14 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
       input [32:0] token;
       output [32:0] tdo_word;
       integer previous_commits;
+      reg [USER1_SCAN_WIDTH-1:0] frame, received;
       begin
+         // Test vectors use the original logical opcode/address/word notation.
+         frame = 0;
+         if (USER1_PROTOCOL == 1) frame[32:0] = token;
+         else if (!token[32]) frame[32:0] = {token[31:0], 1'b0};
+         else if (token[31:24] == 1) frame[32:0] = {token[23:0], addr_reserved, 2'b11};
+         else frame[32:0] = {token[23:0], token[30:24], 2'b01};
          previous_commits = commits;
          @(negedge tck);
          capture_shift = 1'b0;
@@ -109,7 +121,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
             #(capture_delay_ns) capture_shift = 1'b1;
          @(negedge tck);
          @(posedge tck); // Capture-DR -> Shift-DR boundary; no data bit shifts here.
-         // 板上 34-bit 补前导位才能接收完整 token，模拟合并信号晚一个 TCK 可见。
+         // Measured CS rises on entry to Shift-DR, before the first data edge.
          if (capture_before == 0 && capture_late != 0)
             #(capture_delay_ns) capture_shift = 1'b1;
          if (release_in_capture) begin
@@ -117,15 +129,19 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
             if (!status[0] || !wb_cyc) $fatal(1, "busy Capture was not rejected before ACK");
             ack_stall = 1'b0;
          end
-         for (bit_index = 0; bit_index < 33; bit_index = bit_index + 1) begin
+         for (bit_index = 0; bit_index < USER1_SCAN_WIDTH; bit_index = bit_index + 1) begin
             @(negedge tck);
-            tdi = token[bit_index];
+            tdi = frame[bit_index];
             @(posedge tck); // 主机在上升沿采 TDO；用户下降事件随后接收 TDI。
-            tdo_word[bit_index] = tdo_pad;
-            if (bit_index == 32 && deassert_mode == 1) begin
+            received[bit_index] = tdo_pad;
+            if (bit_index == USER1_SCAN_WIDTH-1 && deassert_mode == 1) begin
                #1 capture_shift = 1'b0;
             end
          end
+         if (USER1_PROTOCOL == 2 && !expect_drop &&
+             (received[0] !== 1'b0 || (received >> 33) !== 0))
+            $fatal(1, "invalid ver2 TDO control or padding: %h", received);
+         tdo_word = USER1_PROTOCOL == 2 ? {1'b0, received[32:1]} : received[32:0];
          @(negedge tck);
          if (deassert_mode == 0) capture_shift = 1'b0;
          update = 1'b0;
@@ -141,7 +157,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
          #1 update = 1'b0;
          repeat (2) @(posedge tck); // Idle/CDC settling
          $display("SCAN sent=%09x shifted=%09x tdi=%b adr=%08x rdata=%08x tdo=%09x",
-                  token, dut.scan_shift_user1, tap_tdi, wb_adr, dut.read_data,
+                  frame, dut.scan_shift_user1, tap_tdi, wb_adr, dut.read_data,
                   tdo_word);
          if (dut.scan_phase !== dut.SCAN_IDLE)
             $fatal(1, "USER1 frame did not return idle");
@@ -152,8 +168,8 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
                $fatal(1, "busy scan changed held token: expected %09x got %09x", held_token, dut.scan_shift_user1);
          end else if (!((token[32] && token[31:24] == 8'h03) ||
                         (!token[32] && dut.read_mode)) &&
-                      dut.scan_shift_user1 !== token)
-            $fatal(1, "Update scan buffer mismatch: sent %09x got %09x", token, dut.scan_shift_user1);
+                      dut.scan_shift_user1 !== frame)
+            $fatal(1, "Update scan buffer mismatch: sent %h got %h", frame, dut.scan_shift_user1);
       end
    endtask
 
@@ -243,10 +259,23 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
       capture_user2(1'b0, 1'b0, sampled);
       if (USER2_SCAN_WIDTH == 8 && sampled[7:0] !== 8'h10)
          $fatal(1, "USER2 HOLD status or reserved bit mismatch");
-      if (USER2_SCAN_WIDTH == 33 && sampled !== 33'h104000090)
+      if (USER2_SCAN_WIDTH == 33 && sampled !== (USER1_PROTOCOL == 2 ? 33'h90 : 33'h104000090))
          $fatal(1, "USER2 diagnostic HOLD word mismatch");
       if (!sampled[4])
          $fatal(1, "USER2 did not report SERV HOLD: got %02x", sampled[7:0]);
+      if (USER1_PROTOCOL == 2) begin
+         forbid_request = 1'b1;
+         addr_reserved = 7'h03; // SET_ADDR must not also execute READ.
+         scan_user1({1'b1, 8'h01, 24'h000014}, sampled);
+         if (wb_adr !== 32'h14 || status[6:0] !== 7'h10)
+            $fatal(1, "SET_ADDR with READ bits was not exclusive");
+         addr_reserved = 7'h05; // Nor may SET_ADDR release SERV.
+         scan_user1({1'b1, 8'h01, 24'h000018}, sampled);
+         if (wb_adr !== 32'h18 || status[6:0] !== 7'h10)
+            $fatal(1, "SET_ADDR with RESUME bits was not exclusive");
+         addr_reserved = 0;
+         forbid_request = 1'b0;
+      end
       scan_user1({1'b1, 8'h02, 24'd0}, sampled); // WRITE mode
       if (!status[5]) $fatal(1, "WRITE mode command not received");
       if (USER2_SCAN_WIDTH == 33 && status[7]) $fatal(1, "second USER1 Update event was not traced");
@@ -380,6 +409,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
       scan_user1({1'b1, 8'h05, 24'd0}, sampled);
       if (hold || status[6:0] !== 0) $fatal(1, "RESUME retry failed");
 
+      $display("PASS USER1 protocol=%0d bits=%0d", USER1_PROTOCOL, USER1_SCAN_WIDTH);
       $display("PASS jtag_user1_word_loader_sync_tb: TCK-edge scan sampling, HOLD, RAM continuation read");
       $finish;
    end

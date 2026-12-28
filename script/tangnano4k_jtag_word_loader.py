@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+from dataclasses import dataclass
 from pathlib import Path
 import sys
 import time
@@ -39,6 +40,49 @@ STATUS_WRITE_MODE = 1 << 5
 STATUS_READ_MODE = 1 << 6
 
 
+@dataclass(frozen=True)
+class User1Format:
+    protocol: int = 1
+    width: int = 33
+
+    def __post_init__(self) -> None:
+        if self.protocol not in (1, 2) or (self.protocol == 1 and self.width != 33):
+            raise ValueError("ver1 requires a 33-bit scan; supported protocols are ver1 and ver2")
+        if self.width < 33:
+            raise ValueError("a complete USER1 word needs at least 33 bits")
+
+    def wire_token(self, token: int) -> int:
+        """Convert the CLI's logical token (ver1 layout) to the physical TDI frame."""
+        if not 0 <= token < 1 << 33:
+            raise ValueError("logical token must fit in 33 bits")
+        if self.protocol == 1:
+            return token
+        if token < 1 << 32:
+            return token << 1
+        opcode = (token >> 24) & 0xFF
+        if opcode > 0x7F:
+            raise ValueError("ver2 opcode must fit in 7 bits")
+        command = 0x03 if opcode == OP_SET_ADDR else (opcode << 2) | 1
+        return ((token & 0xFFFFFF) << 9) | command
+
+
+VER1 = User1Format()
+
+
+def add_protocol_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--config", choices=("ver1", "ver2"), default="ver1",
+                        help="USER1 protocol matching the active bitstream (default: ver1)")
+    parser.add_argument("--user1-scan-width", type=int, default=33,
+                        help="USER1 scan length in bits, matching the active bitstream")
+
+
+class LoaderDevice(FTDI):
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.user1 = User1Format(int(args.config[-1]), args.user1_scan_width)
+        print(f"USER1 {args.config}, {self.user1.width} bits")
+        super().__init__(args.ftd2xx, args.channel)
+
+
 def load_image(path: Path) -> tuple[bytes, int]:
     """Load a 1..16 KiB raw image and pad only to a whole 32-bit word."""
     image_path = path.expanduser().resolve(strict=True)
@@ -67,17 +111,16 @@ def data_token(word: int = 0) -> int:
     return word
 
 
-def encode_scan(token: int, sample_word: bool = False) -> tuple[bytes, int]:
+def encode_scan(token: int, sample_word: bool = False, fmt: User1Format = VER1) -> tuple[bytes, int]:
     """Build one independent DR scan; returns MPSSE bytes and expected RX size.
 
     BL702 accepts the already board-used TMS+read command (0x6B), but not the
     TMS output-only variant. Therefore the final token bit is shifted with
     0x6B and its one sampled TDO bit is drained for every scan.
     """
-    if not 0 <= token < (1 << 33):
-        raise ValueError("token must be exactly 33 bits")
+    token = fmt.wire_token(token)
     low = token & 0xFFFFFFFF
-    final_bit = (token >> 32) & 1
+    final_bit = (token >> (fmt.width - 1)) & 1
     command = bytearray(b"\x4B\x02\x01")  # Idle -> Capture-DR -> Shift-DR
     for index in range(4):
         value = (low >> (index * 8)) & 0xFF
@@ -88,23 +131,30 @@ def encode_scan(token: int, sample_word: bool = False) -> tuple[bytes, int]:
             command.extend((0x3B, 0x00, value >> 7))
         else:
             command.extend((0x1B, 0x07, value))
+    if fmt.width > 33:
+        # Read bit 32 separately, then clock out zero padding up to the exit bit.
+        command.extend((0x3B if sample_word else 0x1B, 0x00, token >> 32))
+        padding = fmt.width - 34
+        while padding:
+            count = min(8, padding)
+            command.extend((0x1B, count - 1, 0))
+            padding -= count
     command.extend((0x6B, 0x00, (final_bit << 7) | 1))
     command.extend(b"\x4B\x01\x01")  # Exit1-DR -> Update-DR -> Idle
-    # Give the asynchronous req/ack, Wishbone cycle, and 24-bit serial +4
-    # time to settle before the next scan. This is open-loop JTAG RTI clocking,
-    # not host-side token acknowledgement or a per-token USB wait.
+    # Preserve the open-loop Run-Test/Idle interval between requests.
     remaining_idle = INTER_SCAN_IDLE_TCKS
     while remaining_idle:
         clocks = min(remaining_idle, 8)  # MPSSE TMS commands support at most 8 bits
         command.extend((0x4B, clocks - 1, 0x00))
         remaining_idle -= clocks
-    return bytes(command), (9 if sample_word else 1)
+    return bytes(command), (9 + int(fmt.width > 33) if sample_word else 1)
 
 
-def decode_scan_word(response: bytes) -> int:
-    """Decode the first 32 TDO bits from a sampled 33-bit scan."""
-    if len(response) != 9:
-        raise ValueError(f"sampled scan needs 9 MPSSE response bytes, got {len(response)}")
+def decode_scan_word(response: bytes, fmt: User1Format = VER1) -> int:
+    """Decode a complete RAM word, including ver2 TDO bit 32."""
+    expected = 9 + int(fmt.width > 33)
+    if len(response) != expected:
+        raise ValueError(f"sampled scan needs {expected} MPSSE response bytes, got {len(response)}")
     word = 0
     response_index = 0
     for byte_index in range(4):
@@ -114,17 +164,21 @@ def decode_scan_word(response: bytes) -> int:
         response_index += 1
         value = seven | (one << 7)
         word |= value << (byte_index * 8)
-    # The ninth sample is TDO bit 32; it is outside the RAM data word.
+    if fmt.protocol == 2:
+        if word & 1:
+            raise ValueError("ver2 TDO bit 0 must be zero; check USER1 framing")
+        return (word >> 1) | ((response[8] >> 7) << 31)
     return word
 
 
-def scan_batch(tokens: list[tuple[int, bool]], max_command_bytes: int = MAX_COMMAND_BYTES):
+def scan_batch(tokens: list[tuple[int, bool]], max_command_bytes: int = MAX_COMMAND_BYTES,
+               fmt: User1Format = VER1):
     """Yield batches of complete scans with their response layout."""
     commands = bytearray()
     rx_sizes: list[int] = []
     descriptors: list[bool] = []
     for token, sample in tokens:
-        encoded, rx_size = encode_scan(token, sample)
+        encoded, rx_size = encode_scan(token, sample, fmt)
         if commands and len(commands) + len(encoded) + 1 > max_command_bytes:
             commands.append(0x87)  # SEND_IMMEDIATE at each USB batch boundary
             yield bytes(commands), tuple(rx_sizes), tuple(descriptors)
@@ -155,14 +209,15 @@ def read_responses(dev: FTDI, expected: int, timeout: float = 3.0) -> bytes:
 
 def transfer_scans(dev: FTDI, tokens: list[tuple[int, bool]]) -> list[int | None]:
     results: list[int | None] = []
-    for command, rx_sizes, sampled in scan_batch(tokens):
+    fmt = getattr(dev, "user1", VER1)
+    for command, rx_sizes, sampled in scan_batch(tokens, fmt=fmt):
         dev.write(command)
         raw = read_responses(dev, sum(rx_sizes))
         cursor = 0
         for size, decode in zip(rx_sizes, sampled, strict=True):
             chunk = raw[cursor:cursor + size]
             cursor += size
-            results.append(decode_scan_word(chunk) if decode else None)
+            results.append(decode_scan_word(chunk, fmt) if decode else None)
     return results
 
 
@@ -217,6 +272,7 @@ def read_words(dev: FTDI, count: int) -> list[int]:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    add_protocol_args(parser)
     parser.add_argument("image", type=Path, help="raw .bin image, 1..16384 bytes")
     parser.add_argument("--ftd2xx", type=Path, default=DEFAULT_DLL,
                         help=f"D2XX DLL path (default: {DEFAULT_DLL})")
@@ -249,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     resumed = False
     started = time.perf_counter()
     try:
-        dev = FTDI(args.ftd2xx, args.channel)
+        dev = LoaderDevice(args)
         configure(dev)
         tap_reset(dev)
         select_ir(dev, IR_USER1)

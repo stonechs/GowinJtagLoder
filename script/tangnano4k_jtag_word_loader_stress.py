@@ -29,6 +29,7 @@ def make_patterns() -> list[tuple[str, list[int]]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    loader.add_protocol_args(parser)
     parser.add_argument("--ftd2xx", type=Path, default=DEFAULT_DLL)
     parser.add_argument("--channel", type=int, choices=(0, 1), default=0)
     parser.add_argument("--patterns", type=int, default=5, choices=range(1, 6))
@@ -51,7 +52,7 @@ def main() -> int:
         print(f"Patterns={len(patterns)}; words/pattern={loader.RAM_BYTES // 4}; "
               f"channel={args.channel}; requested_nominal_tck_hz={args.tck_hz}")
         print("Writes active 16 KiB SERV RAM only; no Flash write. SERV remains held on completion.")
-        dev = FTDI(args.ftd2xx, args.channel)
+        dev = loader.LoaderDevice(args)
         configure(dev, args.tck_hz)
         tap_reset(dev)
         loader.select_ir(dev, loader.IR_USER1)

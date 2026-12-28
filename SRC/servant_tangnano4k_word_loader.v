@@ -11,7 +11,9 @@ module servant_tangnano4k_word_loader #(
    parameter JTAG_TCK_SYNC = 1,
    parameter JTAG_USER2_SCAN_WIDTH = 8,
    parameter JTAG_WORD_ADDR_WIDTH = 16,
-   parameter JTAG_DEBUG_TRACE = 0
+   parameter JTAG_DEBUG_TRACE = 0,
+   parameter JTAG_USER1_PROTOCOL = 1,
+   parameter JTAG_USER1_SCAN_WIDTH = 33
 ) (
    input wire i_clk,
    input wire i_rst_n,
@@ -60,6 +62,8 @@ module servant_tangnano4k_word_loader #(
       .WORD_ADDR_WIDTH(JTAG_WORD_ADDR_WIDTH),
       .TCK_DELAY_STAGES(JTAG_TCK_DELAY_STAGES),
       .USE_SYSCLK_TCK(JTAG_TCK_SYNC),
+      .USER1_PROTOCOL(JTAG_USER1_PROTOCOL),
+      .USER1_SCAN_WIDTH(JTAG_USER1_SCAN_WIDTH),
       .USER2_SCAN_WIDTH(JTAG_USER2_SCAN_WIDTH),
       .DEBUG_TRACE(JTAG_DEBUG_TRACE)) jtag_loader (
       .i_sys_clk(sys_clk), .i_rst(sys_rst),
