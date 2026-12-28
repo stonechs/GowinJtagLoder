@@ -1,37 +1,87 @@
 [CmdletBinding()]
 param(
     [string]$SourceWorkDir = 'build\serv_gw_jtag_word_loader_stage3_resource\tangnano4k',
-    [string]$OutputDir = 'build\serv_gw_jtag_word_loader_stage6_latched_dual\tangnano4k',
+    [string]$OutputDir,
     [ValidateSet(0, 1)]
-    [int]$WithCSR = 0,
+    [int]$WithCSR,
     [ValidateSet(1, 4, 8, 16, 32)]
-    [int]$ServWidth = 4,
+    [int]$ServWidth,
     [ValidateSet(0, 1)]
-    [int]$ServCompress = 0,
+    [int]$ServCompress,
     [ValidateRange(0, 32)]
-    [int]$JtagTckDelayStages = 8,
+    [int]$JtagTckDelayStages,
     [ValidateSet(0, 1)]
-    [int]$JtagTckSync = 1,
+    [int]$JtagTckSync,
     [ValidateSet(0, 1)]
-    [int]$JtagDebugTrace = 0,
+    [int]$JtagDebugTrace,
     [ValidateRange(8, 33)]
-    [int]$JtagUser2ScanWidth = 8,
+    [int]$JtagUser2ScanWidth,
     [ValidateRange(1, 22)]
-    [int]$JtagWordAddrWidth = 16,
+    [int]$JtagWordAddrWidth,
     [ValidateSet(27, 54)]
-    [int]$SysClockMHz = 27,
+    [int]$SysClockMHz,
     [ValidateRange(0.1, 50.0)]
-    [double]$JtagTckMHz = 1.0,
+    [double]$JtagTckMHz,
     [ValidateSet(0, 1)]
-    [int]$SecurityBit = 0,
-    [string]$GowinRoot = 'C:\Gowin\Gowin_V1.9.11.03_Education_x64'
+    [int]$SecurityBit,
+    [string]$GowinRoot = 'C:\Gowin\Gowin_V1.9.11.03_Education_x64',
+    [ValidatePattern('^[a-zA-Z][a-zA-Z0-9_-]*$')]
+    [string]$Config = 'ver1',
+    [switch]$ShowConfig
 )
 
 $ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$version = (Get-Content -LiteralPath (Join-Path $repoRoot 'VERSION') -Raw).Trim()
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid project VERSION: $version" }
+$configPath = Join-Path $PSScriptRoot "config/$Config.psd1"
+if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+    throw "Unknown build configuration '$Config'. Expected $configPath"
+}
+$defaults = Import-PowerShellDataFile -LiteralPath $configPath
+$keys = @('WithCSR', 'ServWidth', 'ServCompress', 'JtagTckDelayStages', 'JtagTckSync',
+          'JtagDebugTrace', 'JtagUser2ScanWidth', 'JtagWordAddrWidth', 'SysClockMHz',
+          'JtagTckMHz', 'SecurityBit')
+foreach ($key in $defaults.Keys) {
+    if ($key -notin $keys) { throw "Unknown parameter '$key' in $configPath" }
+}
+$effective = [ordered]@{}
+$custom = $false
+foreach ($key in $keys) {
+    if (-not $defaults.ContainsKey($key)) { throw "Missing parameter '$key' in $configPath" }
+    $value = $defaults[$key]
+    if ($value -isnot [int] -and !($key -eq 'JtagTckMHz' -and $value -is [double])) {
+        throw "Invalid numeric value for '$key' in $configPath"
+    }
+    # Reuse the parameter declarations' range/set validation for file values.
+    Set-Variable -Scope Local -Name $key -Value $value
+    if ($PSBoundParameters.ContainsKey($key)) {
+        Set-Variable -Scope Local -Name $key -Value $PSBoundParameters[$key]
+        if ($PSBoundParameters[$key] -ne $value) { $custom = $true }
+    }
+    $effective[$key] = Get-Variable -Scope Local -Name $key -ValueOnly
+}
 if ($JtagDebugTrace -eq 1 -and $JtagUser2ScanWidth -ne 33) {
     throw 'JtagDebugTrace=1 requires JtagUser2ScanWidth=33.'
 }
-$repoRoot = Split-Path -Parent $PSScriptRoot
+$configJson = [ordered]@{
+    Config = $Config
+    ProjectVersion = $version
+    Custom = $custom
+    Parameters = $effective
+} | ConvertTo-Json -Depth 3
+if ($ShowConfig) { Write-Output $configJson; return }
+
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+if (-not $OutputDir) { $OutputDir = "build/$Config/$stamp/tangnano4k" }
+$releaseDir = Join-Path $repoRoot "release/v$version"
+# Preserve the existing default artifact paths. Keep variants out of ver1.
+if ($custom) {
+    $releaseDir = Join-Path $releaseDir "configs/$Config/custom-$stamp"
+} elseif ($Config -ne 'ver1') {
+    $releaseDir = Join-Path $releaseDir "configs/$Config"
+}
+Write-Output "Build configuration: $configJson"
 $sourcePath = [IO.Path]::GetFullPath((Join-Path $repoRoot $SourceWorkDir))
 $outputPath = [IO.Path]::GetFullPath((Join-Path $repoRoot $OutputDir))
 if (-not (Test-Path -LiteralPath $sourcePath -PathType Container)) {
@@ -233,10 +283,10 @@ $gprjPath = Join-Path $outputPath 'servant_tangnano4k_word_loader.gprj'
 $gprjLines = @('<?xml version="1.0" encoding="UTF-8"?>', '<!DOCTYPE gowin-fpga-project>', '<Project>', '    <Template>FPGA</Template>', '    <Version>5</Version>', ('    <Device name="{0}" pn="{1}">{2}</Device>' -f $deviceName, $deviceMatch.Groups[1].Value, $deviceCode), '    <FileList>') + $projectFiles.ToArray() + @('    </FileList>', '</Project>')
 [IO.File]::WriteAllLines($gprjPath, $gprjLines, [Text.UTF8Encoding]::new($false))
 if (-not (Test-Path -LiteralPath $gprjPath -PathType Leaf)) { throw "Missing Gowin IDE project: $gprjPath" }
-$version = (Get-Content -LiteralPath (Join-Path $repoRoot 'VERSION') -Raw).Trim()
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid project VERSION: $version" }
-$releaseDir = Join-Path $repoRoot "release/v$version"
+$manifest = Join-Path $outputPath 'build_config.json'
+[IO.File]::WriteAllText($manifest, $configJson + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
 New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
+Copy-Item -LiteralPath $manifest -Destination $releaseDir -Force
 Copy-Item -LiteralPath $bitstream -Destination (Join-Path $releaseDir 'project.fs') -Force
 Copy-Item -LiteralPath $gprjPath -Destination (Join-Path $releaseDir 'servant_tangnano4k_word_loader.gprj') -Force
 $releaseSource = Join-Path $releaseDir 'src'
