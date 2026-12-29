@@ -71,6 +71,8 @@ fusesoc library add GoWinJtagLoader .
 
 同步配置 [ver2](script/config/ver2.psd1) 将 USER1 控制位移到最低位。控制帧中 `[1]=1` 单独选择 SET_ADDR，其他命令编号在 `[8:2]`。写入和读回数据均在 `[32:1]`。扫描长度默认和最小均为 33 位，长帧高位补零。详见[帧格式与扫描长度说明](doc/USER1_ver2帧格式与扫描长度功能点详细修改说明书.md)。
 
+从 v0.0.12 起，ver2 在 SET_ADDR 扫描期间直接将 TDI 移入字地址寄存器，Update-DR 校验完整地址。主机仍用同一帧发送命令和 24 位字节地址，无须额外扫描。详见[串行装载说明](doc/ver2写地址串行装载功能点详细修改说明书.md)。
+
 | ver1 参数组 | 默认值 |
 |---|---|
 | SERV | `ServWidth=4`、`WithCSR=0`、`ServCompress=0` |

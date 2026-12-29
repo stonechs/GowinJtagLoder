@@ -38,11 +38,17 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
    integer bit_index;
    integer cycles;
    integer commits = 0;
+   integer address_shifts = 0;
    integer capture_delay_ns = 1;
    integer capture_late = 1;
    integer capture_before = 0;
    integer deassert_mode = 0;
    always @(posedge sys_clk) begin
+      if (!rst && dut.addr_shift) begin
+         if (wb_cyc || expect_drop || !dut.tck_fall_sys || !dut.user1_shifting)
+            $fatal(1, "serial address shift outside idle-bus USER1 data fall");
+         address_shifts <= address_shifts + 1;
+      end
       if (forbid_request && wb_cyc)
          $fatal(1, "out-of-range request reached RAM at %08x", wb_adr);
       if (expect_drop && wb_cyc &&
@@ -100,6 +106,9 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
       input [32:0] token;
       output [32:0] tdo_word;
       integer previous_commits;
+      integer expected_shifts;
+      reg serial_set;
+      reg [WORD_ADDR_WIDTH-1:0] expected_address;
       reg [USER1_SCAN_WIDTH-1:0] frame, received;
       begin
          // Test vectors use the original logical opcode/address/word notation.
@@ -109,6 +118,8 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
          else if (token[31:24] == 1) frame[32:0] = {token[23:0], addr_reserved, 2'b11};
          else frame[32:0] = {token[23:0], token[30:24], 2'b01};
          previous_commits = commits;
+         expected_shifts = address_shifts;
+         serial_set = USER1_PROTOCOL == 2 && frame[1:0] == 2'b11 && !expect_drop;
          @(negedge tck);
          capture_shift = 1'b0;
          update = 1'b0;
@@ -134,6 +145,18 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
             tdi = frame[bit_index];
             @(posedge tck); // 主机在上升沿采 TDO；用户下降事件随后接收 TDI。
             received[bit_index] = tdo_pad;
+            // The preceding TDI bit has reached the DUT. Check the actual
+            // counter at every position, before Update can mask any mistake.
+            if (bit_index == 0) expected_address = dut.ram_controller.word_address;
+            if (address_shifts != expected_shifts ||
+                (!expect_drop && dut.ram_controller.word_address !== expected_address))
+               $fatal(1, "address mismatch before bit %0d: expected %h got %h",
+                      bit_index, expected_address, dut.ram_controller.word_address);
+            if (serial_set && bit_index >= 11 && bit_index < 11 + WORD_ADDR_WIDTH) begin
+               expected_address = expected_address >> 1;
+               expected_address[WORD_ADDR_WIDTH-1] = frame[bit_index];
+               expected_shifts = expected_shifts + 1;
+            end
             if (bit_index == USER1_SCAN_WIDTH-1 && deassert_mode == 1) begin
                #1 capture_shift = 1'b0;
             end
@@ -146,6 +169,10 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
          if (deassert_mode == 0) capture_shift = 1'b0;
          update = 1'b0;
          @(posedge tck); // Exit1-DR -> Update-DR
+         if (address_shifts != expected_shifts ||
+             (serial_set && (dut.ram_controller.word_address !== expected_address ||
+                             dut.ram_controller.address_valid || wb_cyc)))
+            $fatal(1, "serial address not ready or already valid before Update");
          if (deassert_mode == 2) begin
             // Deliberately invalid stimulus: hold the Shift qualifier until
             // after the Exit1-DR -> Update-DR edge. This is a fault injection,
@@ -161,6 +188,9 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
                   tdo_word);
          if (dut.scan_phase !== dut.SCAN_IDLE)
             $fatal(1, "USER1 frame did not return idle");
+         if (serial_set && (dut.ram_controller.word_address !== expected_address ||
+                            expected_address !== frame[11 +: WORD_ADDR_WIDTH]))
+            $fatal(1, "SET_ADDR changed the serial result at Update");
          if (commits != previous_commits + (expect_drop ? 0 : 1))
             $fatal(1, "unexpected USER1 commit count for %09x", token);
          if (expect_drop) begin
@@ -265,6 +295,10 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
          $fatal(1, "USER2 did not report SERV HOLD: got %02x", sampled[7:0]);
       if (USER1_PROTOCOL == 2) begin
          forbid_request = 1'b1;
+         scan_user1({1'b1, 8'h01, 24'hA5B6D4}, sampled);
+         if (!status[1] || dut.ram_controller.address_valid)
+            $fatal(1, "SET_ADDR lost out-of-range high bits");
+         scan_user1({1'b1, 8'h04, 24'd0}, sampled);
          addr_reserved = 7'h03; // SET_ADDR must not also execute READ.
          scan_user1({1'b1, 8'h01, 24'h000014}, sampled);
          if (wb_adr !== 32'h14 || status[6:0] !== 7'h10)
@@ -301,6 +335,14 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
          $fatal(1, "READ_DATA_END Capture did not consume word 1 exactly once");
       wait_idle();
       if (status[6]) $fatal(1, "READ mode was not cleared by END");
+      if (USER1_PROTOCOL == 2) begin
+         scan_user1({1'b1, 8'h01, 24'd0}, sampled);
+         scan_user1({1'b1, 8'h03, 24'd0}, sampled);
+         scan_user1({1'b1, 8'h01, 24'h000014}, sampled);
+         if (sampled[31:0] !== 32'hA55AC33C || wb_adr !== 32'h14 ||
+             dut.ram_controller.read_address_increment_pending)
+            $fatal(1, "SET_ADDR corrupted read Capture or deferred increment");
+      end
 
       // Keep the write outstanding. A later RESUME frame must be dropped,
       // preserve the write payload, and leave SERV held until ACK is released.
@@ -312,6 +354,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
       if (!wb_cyc || wb_dat !== 32'hC001CAFE || wb_adr !== 32'h00000040)
          $fatal(1, "delayed request was not active with expected data/address");
       expect_drop = 1'b1;
+      scan_user1({1'b1, 8'h01, 24'h000014}, sampled);
       scan_user1({1'b1, 8'h05, 24'd0}, sampled);
       expect_drop = 1'b0;
       if (!wb_cyc || wb_dat !== 32'hC001CAFE || wb_adr !== 32'h00000040)
@@ -409,6 +452,7 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
       scan_user1({1'b1, 8'h05, 24'd0}, sampled);
       if (hold || status[6:0] !== 0) $fatal(1, "RESUME retry failed");
 
+      $display("PASS address shifts=%0d width=%0d", address_shifts, WORD_ADDR_WIDTH);
       $display("PASS USER1 protocol=%0d bits=%0d", USER1_PROTOCOL, USER1_SCAN_WIDTH);
       $display("PASS jtag_user1_word_loader_sync_tb: TCK-edge scan sampling, HOLD, RAM continuation read");
       $finish;

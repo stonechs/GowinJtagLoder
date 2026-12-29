@@ -341,3 +341,7 @@
 ## 2026-12-28 Verilator 模型启动时返回 0xC0000139
 
 v0.0.11 回归时，OSS CAD Suite 的目录排在 WinLibs 之前会使 g++ 16.2.0 编出的仿真程序启动失败。在运行测试的 PowerShell 会话执行 `$env:PATH = (Split-Path -Parent (Get-Command g++).Source) + ';' + $env:PATH` 后，相同的四份可执行文件通过 296 个用例。此调整仅作用于当前进程及其子进程。
+
+## 2026-12-29 Icarus vvp 运行中返回 0xC0000005
+
+v0.0.12 回归时，WinLibs 的 g++ 目录排在 OSS CAD Suite 之前，vvp 在 ver1 的末字边界测试中途退出，日志在 SCAN/UPDATE 输出中间截断，没有 RTL 断言失败信息。只在 Icarus 测试进程将 OSS CAD Suite 的 bin、lib 目录前置后，相同用例和完整的 10 组配置均通过。执行 WinLibs 编译的 Verilator 模型时仍按上一条设置顺序。两者分别在各自的测试进程内设置，未修改系统环境。

@@ -32,11 +32,14 @@ module jtag_user1_word_loader_ram
    output reg o_address_error_set,
    output reg o_wb_error_set,
    output reg o_overflow_set,
-   output reg o_write_done);
+   output reg o_write_done,
+   input wire i_addr_shift,
+   input wire i_addr_bit);
 
    localparam [7:0] OP_SET_ADDR = 8'h01;
 
    reg [WORD_ADDR_WIDTH-1:0] word_address = {WORD_ADDR_WIDTH{1'b0}};
+   wire [WORD_ADDR_WIDTH:0] shift_input = {i_addr_bit, word_address};
    reg address_valid = 1'b1;
    reg wb_cycle_pending = 1'b0;
    reg read_address_increment_pending = 1'b0;
@@ -92,9 +95,14 @@ module jtag_user1_word_loader_ram
          read_data_buffer <= 32'd0;
          o_read_data_toggle <= 1'b0;
       end else begin
-         // An explicit address supersedes a simultaneous deferred read step.
-         if (load_address) begin
-            word_address <= token_word_address[WORD_ADDR_WIDTH-1:0];
+         // ver2 shifts TDI into the live counter while the bus is idle.
+         // Update validates the full byte address without reloading the counter.
+         if (USER1_PROTOCOL == 2 && i_addr_shift && !wb_cycle_pending) begin
+            word_address <= shift_input[WORD_ADDR_WIDTH:1];
+            address_valid <= 1'b0;
+         end else if (load_address) begin
+            if (USER1_PROTOCOL != 2)
+               word_address <= token_word_address[WORD_ADDR_WIDTH-1:0];
             address_valid <= new_address_valid;
          end else if (increment_address) begin
             word_address <= word_address + 1'b1;

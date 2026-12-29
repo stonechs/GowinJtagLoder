@@ -139,3 +139,25 @@ RAM 控制器 4 组等价检查、同步桥忙时提交检查、8 组固定 16 �
 Verilator 5.055 与 WinLibs g++ 16.2.0 通过 296/296 例。对 (协议, USER1, USER2) 的 (1,33,8)、(2,33,8)、(2,33,33)、(2,40,8)，各覆盖 1～37 ns 和两种合法撤销时序。日志在 `build/v011_test_*/matrix_summary.log`。Icarus 另覆盖 34 和 65 位，7 组通过。配置回归、CLI 8/8 通过。使用替身验证板测脚本的参数传递、旧清单兼容和冲突拒绝，未连接板卡。ver2 的 TDO 末位和长帧仍待 BL702 实板确认。
 
 本地构建位于 `build/v011_ver1/`、`build/v011_ver2/` 和 `build/v011_long/` 的 tangnano4k 子目录。交付位于 `release/v0.0.11/`、其下 `configs/ver2/` 和 `configs/ver2/custom-20261228-182150-736/`。各工程 38 个引用均有效，位流、综合资源 XML 和工程源码已与构建目录逐一比对。
+
+### 2026-12-29 · v0.0.12 ver2 写地址串行装载
+
+基线 `4aa3140`，修改前标签 `pre-ver2-serial-address-v0.0.12`。ver2 使用原帧格式，默认在帧 [26:11] 的 16 个数据下降事件将 TDI 直接移入字地址寄存器。Update-DR 校验完整地址，不再并行装载。ver1 仍为默认配置。设计和边界见[串行装载说明](ver2写地址串行装载功能点详细修改说明书.md)。
+
+Gowin Education V1.9.11.03，Tang Nano 4K，SERV W=4、CSR=0、COMPRESS=0、USER2=8、字地址宽 16、系统时钟 27 MHz、TCK 约束 1 MHz。桥和扫描、RAM 控制器、jtag_loader 取自综合层级报告，整机数据取自 P&R。
+
+| 配置 | 桥和扫描 LUT/FF | RAM 控制器 LUT/FF | jtag_loader LUT/FF | 整机 LUT/FF | CLS | sys_clk Fmax |
+|---|---:|---:|---:|---:|---:|---:|
+| ver1 33 位 | 69/56 | 57/21 | 126/77 | 545/346 | 416 | 43.166 MHz |
+| ver2 33 位 | 84/61 | 56/21 | 140/82 | 572/351 | 440 | 48.984 MHz |
+| ver2 40 位 | 83/68 | 54/21 | 137/89 | 559/358 | 430 | 43.143 MHz |
+
+三个构建均为 62 ALU、9 BSRAM，setup 和 hold 违规端点均为零。相对 v0.0.11 同配置 ver2 33 位，同步桥增加 14 LUT、5 FF，RAM 控制器增加 3 LUT、0 FF。新增 5 FF 用于串行位置计数。整机增加 26 LUT、5 FF、15 CLS。ver1 同步 IP 对 v0.0.11 的 Yosys 等价检查通过，USER2=8/33 分别为 522/522、574/574 个检查点，ver1 位流仅创建时间注释不同。
+
+Icarus 完整用例 10 组通过。另用定向测试覆盖字地址宽 1～22 位与扫描长度 33、65 的 44 种组合，通过对齐、越界、末字寻址与写入、回绕保护检查。RAM 控制器独立测试先串行装入字节地址 0x28D4，再刻意给出不同的并行地址 0x000004，Update 后仍为 0x28D4。定向测试文件在 `build/v012_checks/`。本机运行 Icarus 时需让 OSS CAD Suite 的 bin 和 lib 目录优先于 WinLibs，反向排序时 vvp 曾返回 0xC0000005。Verilator 模型运行时则优先用 WinLibs。
+
+Verilator 通过 296/296 例。对 (协议, USER1, USER2) 的 (1,33,8)、(2,33,8)、(2,33,33)、(2,40,8) 分别覆盖 1～37 ns 与两种撤销时序，每次检查实际字地址、移位次数和 RAM 边界。默认 W=16 的每组 ver2 有 14 个被接收的 SET_ADDR，共 224 次移位，ver1 为零。日志见 `build/v012_test_*/matrix_summary.log`。另用 Python CLI 的 MPSSE 命令还原 TDI，在 Icarus 中对 33、40 位各回放 98 帧，分别写入 16 个分散地址并逆序读回，数据全部匹配。异步接线示例展开通过。
+
+交付在 `release/v0.0.12/` 及其 `configs/ver2/`、`configs/ver2/custom-20261229-171740-589/` 中。对应构建位于 `build/v012_ver1/`、`build/v012_ver2/`、`build/v012_long/` 下的 tangnano4k 目录。每份工程均有 38 个有效引用，已逐一比对工程源文件、位流和综合资源 XML。未上板。一级输入采样风险及连续扫描要求不变。
+
+独立 RAM 控制器、读回链路 Verilator 仿真、CLI 离线测试 8/8 及构建配置回归均通过，日志位于 build/v012_test_extra/。

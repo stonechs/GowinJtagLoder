@@ -1,6 +1,6 @@
 # JTAG 极简 RAM 加载 IP 接口与使用说明
 
-- 2026-12-28 更新至 v0.0.11，详见[高云 GW_JTAG 用户接口时序说明与同步设计评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
+- 2026-12-29 更新至 v0.0.12，采样时序详见[高云 GW_JTAG 用户接口时序说明与同步设计评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
 - 状态：接口说明与可复用 RTL 已整理；以文末验证记录为准，不代表任意 FPGA PHY 或 Wishbone 从设备均已实板验证。
 - 适用实现：USER1 ver1 和 ver2 扫描协议、32-bit Wishbone-like 单字 RAM 访问、USER2 8-bit 状态字。
 
@@ -120,6 +120,12 @@ assign serv_reset = sys_rst | serv_hold;
 
 控制帧只看 `[1]` 判断 SET_ADDR，主机将此帧的 `[8:2]` 清零。数据帧的 `[1]` 是数据最低位。地址或参数为零时，按下表顺序各控制帧的值为 `0x03`、`0x09`、`0x0D`、`0x11`、`0x15`、`0x19`。回读时，TDO 的 `[0]` 恒为 0，`[32:1]` 为数据。N 为 33 时退出 Shift-DR 的最后一位携带数据最高位，主机必须采样。
 
+#### ver2 地址串行装载
+
+从 v0.0.12 起，收到帧的前两位 `11` 后，桥在系统时钟域按 TCK 下降事件将 TDI 逐位移入 RAM 控制器的字地址寄存器。默认 16 位字地址使用 `[26:11]`，先收字节地址 bit 2，再依次收到 bit 17。帧的 `[10:9]` 用于校验 4 字节对齐，`[32:27]` 参加越界检查。Update-DR 时检查完整字节地址和 RAM 容量，地址寄存器不再并行重装。写 ACK 后递增、读 Capture 后递增的时序不变。
+
+串行装载期间 `o_wb_cyc=0`，`o_wb_adr` 可能显示中间值。从设备只在请求有效时使用地址。忙时被拒绝的 SET_ADDR 不改变挂起请求。必须连续移完整帧，若中途取消，重新发送完整的 SET_ADDR。直接例化 `jtag_user1_word_loader_ram` 时，ver2 需要连接 `i_addr_shift` 和 `i_addr_bit`，ver1 将两者接零。使用同步 IP 的外部接线不变。
+
 ### 两版共用的命令行为
 
 | Opcode | 名称 | 行为 |
@@ -203,7 +209,7 @@ python script/tangnano4k_jtag_word_loader.py --help
 
 ## 7. 验证记录
 
-- v0.0.11 的两版仿真和构建结果见[项目状态](project_status.md)。ver2 未上板。
+- v0.0.12 的两版仿真和构建结果见[项目状态](project_status.md)。ver2 未上板。
 
 - Icarus Verilog：`iverilog -g2012 -s jtag_user1_word_loader_ip SRC/Async/jtag_user1_word_loader_core.v SRC/jtag_user1_word_loader_ram.v SRC/Async/jtag_user1_word_loader_ip.v` elaboration 通过。
 - 集成仿真：`script/test_tangnano4k_jtag_word_loader_system.ps1 -OutputDir build/jtag_ip_api_system_sim -ServWidth 4` 通过；Verilator 5.055 devel、WinLibs G++ 16.2.0。

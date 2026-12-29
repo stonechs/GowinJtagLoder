@@ -86,6 +86,34 @@ module jtag_user1_word_loader_sync_ip
    wire load_read_data = user1_capture && !token_busy;
    wire read_capture_start = tck_fall_sys && load_read_data;
    wire user1_shifting = scan_phase == SCAN_SHIFT && user1_sync_sys;
+   wire addr_shift;
+   generate
+      if (USER1_PROTOCOL == 2) begin: serial_address
+         // Count only through the last stored word-address bit. Stop at
+         // zero even for very long scans, so padding never enters the address.
+         localparam COUNT_WIDTH = $clog2(12 + WORD_ADDR_WIDTH);
+         localparam [COUNT_WIDTH-1:0] START = 11 + WORD_ADDR_WIDTH;
+         reg [COUNT_WIDTH-1:0] remaining = 0;
+         wire take_bit = user1_shifting && tck_fall_sys;
+         // At the second data fall, bit 0 has already moved down one slot.
+         wire addr_prefix = scan_shift_user1[USER1_SCAN_WIDTH-2] && tdi_sync_sys;
+         assign addr_shift = take_bit && remaining != 0 && remaining <= WORD_ADDR_WIDTH;
+         always @(posedge i_sys_clk) begin
+            if (i_rst)
+               remaining <= 0;
+            else if (read_capture_start)
+               remaining <= START;
+            else if (take_bit && remaining != 0) begin
+               if (remaining == START - 1'b1 && !addr_prefix)
+                  remaining <= 0;
+               else
+                  remaining <= remaining - 1'b1;
+            end
+         end
+      end else begin: parallel_address
+         assign addr_shift = 1'b0;
+      end
+   endgenerate
 
    // The TAP samples user TDO on the falling edge. System-clock sampling
    // must load or advance the scan register before that edge.
@@ -185,6 +213,7 @@ module jtag_user1_word_loader_sync_ip
       .WORD_ADDR_WIDTH(WORD_ADDR_WIDTH), .BUFFER_READ_DATA(0),
       .DEFER_READ_ADDRESS_INCREMENT(1)) ram_controller (
       .i_clk(i_sys_clk), .i_rst(i_rst), .i_read_capture(read_capture_start),
+      .i_addr_shift(addr_shift), .i_addr_bit(tdi_sync_sys),
       .i_token(scan_shift_user1[32:0]),
       .i_token_valid(token_valid), .i_write_mode(write_mode),
       .i_read_mode(read_mode), .o_wb_adr(o_wb_adr),
