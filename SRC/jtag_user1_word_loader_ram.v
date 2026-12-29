@@ -33,13 +33,15 @@ module jtag_user1_word_loader_ram
    output reg o_wb_error_set,
    output reg o_overflow_set,
    output reg o_write_done,
-   input wire i_addr_shift,
+   input wire i_addr_start,
+   input wire i_addr_step,
    input wire i_addr_bit);
 
    localparam [7:0] OP_SET_ADDR = 8'h01;
 
    reg [WORD_ADDR_WIDTH-1:0] word_address = {WORD_ADDR_WIDTH{1'b0}};
-   wire [WORD_ADDR_WIDTH:0] shift_input = {i_addr_bit, word_address};
+   wire serial_busy;
+   wire addr_shift;
    reg address_valid = 1'b1;
    reg wb_cycle_pending = 1'b0;
    reg read_address_increment_pending = 1'b0;
@@ -58,7 +60,7 @@ module jtag_user1_word_loader_ram
    wire token_word_address_fits = (WORD_ADDR_WIDTH >= 22) ? 1'b1 :
                                   ((token_word_address >> WORD_ADDR_WIDTH) == 0);
    wire [31:0] current_byte_address = {{(30-WORD_ADDR_WIDTH){1'b0}}, word_address, 2'b00};
-   wire request_address_valid = address_valid && (current_byte_address < MEM_BYTES);
+   wire request_address_valid = address_valid && !serial_busy && (current_byte_address < MEM_BYTES);
    wire new_address_valid = token_word_address_fits && (token_address < MEM_BYTES) &&
                             (token_address[1:0] == 2'b00);
    wire load_address = set_address && !wb_cycle_pending;
@@ -80,7 +82,77 @@ module jtag_user1_word_loader_ram
    assign o_wb_adr = current_byte_address;
    // The USER1 mailbox remains unchanged until this transaction completes.
    assign o_wb_dat = USER1_PROTOCOL == 2 ? i_token[32:1] : i_token[31:0];
-   assign o_data_busy = o_wb_cyc;
+   assign o_data_busy = o_wb_cyc || serial_busy;
+
+   generate
+      if (USER1_PROTOCOL == 2 && WORD_ADDR_WIDTH > 5) begin: split_address
+         // The same five FFs and incrementer hold the word offset, count
+         // accepted SET_ADDR bits, and count rotations after offset overflow.
+         localparam [4:0] START = 23 - WORD_ADDR_WIDTH;
+         // Bits 2..15 consume 14 counts before the first high address bit.
+         localparam [4:0] SHIFT_FROM = START + 5'd14;
+         localparam [4:0] LAST_ROTATION = WORD_ADDR_WIDTH - 6;
+         wire [4:0] low = word_address[4:0];
+         wire [4:0] next_low = low + 1'b1;
+         reg rotating = 1'b0;
+         reg carry = 1'b0;
+         wire last = low == LAST_ROTATION;
+         wire begin_addr = i_addr_start && !wb_cycle_pending;
+         wire count_bit = i_addr_step && low != 0 && !wb_cycle_pending;
+         wire serial_in = rotating ? (word_address[5] ^ carry) : i_addr_bit;
+         wire [WORD_ADDR_WIDTH:5] shifted = {serial_in, word_address[WORD_ADDR_WIDTH-1:5]};
+         assign serial_busy = rotating;
+         assign addr_shift = count_bit && low >= SHIFT_FROM;
+
+         always @(posedge i_clk) begin
+            if (i_rst) begin
+               word_address <= 0;
+               address_valid <= 1'b1;
+               rotating <= 1'b0;
+               carry <= 1'b0;
+            end else if (begin_addr) begin
+               // An explicit SET_ADDR supersedes the consumed read address.
+               word_address[4:0] <= START;
+               address_valid <= 1'b0;
+               rotating <= 1'b0;
+            end else if (load_address) begin
+               word_address[4:0] <= token_word_address[4:0];
+               address_valid <= new_address_valid;
+            end else begin
+               if (rotating || addr_shift)
+                  word_address[WORD_ADDR_WIDTH-1:5] <= shifted[WORD_ADDR_WIDTH:6];
+               if (rotating || increment_address || count_bit)
+                  word_address[4:0] <= rotating && last ? 5'd0 : next_low;
+               if (rotating) begin
+                  // Finish a full rotation even if carry clears on the first bit.
+                  carry <= carry && word_address[5];
+                  if (last) begin
+                     rotating <= 1'b0;
+                     address_valid <= !(carry && word_address[5]);
+                  end
+               end else if (increment_address && &low) begin
+                  rotating <= 1'b1;
+                  carry <= 1'b1;
+               end
+            end
+         end
+      end else begin: parallel_address
+         assign serial_busy = 1'b0;
+         assign addr_shift = 1'b0;
+         always @(posedge i_clk) begin
+            if (i_rst) begin
+               word_address <= 0;
+               address_valid <= 1'b1;
+            end else if (load_address) begin
+               word_address <= token_word_address[WORD_ADDR_WIDTH-1:0];
+               address_valid <= new_address_valid;
+            end else if (increment_address) begin
+               word_address <= word_address + 1'b1;
+               address_valid <= !(&word_address);
+            end
+         end
+      end
+   endgenerate
 
    always @(posedge i_clk) begin
       if (i_rst) begin
@@ -88,27 +160,11 @@ module jtag_user1_word_loader_ram
          o_wb_error_set <= 1'b0;
          o_overflow_set <= 1'b0;
          o_write_done <= 1'b0;
-         word_address <= {WORD_ADDR_WIDTH{1'b0}};
-         address_valid <= 1'b1;
          wb_cycle_pending <= 1'b0;
          read_address_increment_pending <= 1'b0;
          read_data_buffer <= 32'd0;
          o_read_data_toggle <= 1'b0;
       end else begin
-         // ver2 shifts TDI into the live counter while the bus is idle.
-         // Update validates the full byte address without reloading the counter.
-         if (USER1_PROTOCOL == 2 && i_addr_shift && !wb_cycle_pending) begin
-            word_address <= shift_input[WORD_ADDR_WIDTH:1];
-            address_valid <= 1'b0;
-         end else if (load_address) begin
-            if (USER1_PROTOCOL != 2)
-               word_address <= token_word_address[WORD_ADDR_WIDTH-1:0];
-            address_valid <= new_address_valid;
-         end else if (increment_address) begin
-            word_address <= word_address + 1'b1;
-            address_valid <= !(&word_address);
-         end
-
          if (DEFER_READ_ADDRESS_INCREMENT && read_acknowledged)
             read_address_increment_pending <= 1'b1;
          else if (load_address || increment_address)

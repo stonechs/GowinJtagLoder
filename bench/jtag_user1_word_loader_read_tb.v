@@ -45,7 +45,7 @@ module jtag_user1_word_loader_read_tb;
 
    jtag_user1_word_loader_ram #(.MEM_BYTES(16384)) loader (
       .i_clk(sys_clk), .i_rst(rst), .i_read_capture(1'b0), .i_token(token),
-      .i_addr_shift(1'b0), .i_addr_bit(1'b0),
+      .i_addr_start(1'b0), .i_addr_step(1'b0), .i_addr_bit(1'b0),
       .i_token_valid(token_valid), .i_write_mode(write_mode), .i_read_mode(read_mode),
       .o_wb_adr(wb_adr), .o_wb_dat(wb_dat), .o_wb_sel(wb_sel),
       .o_wb_we(wb_we), .o_wb_cyc(wb_cyc), .i_wb_rdt(wb_rdt),

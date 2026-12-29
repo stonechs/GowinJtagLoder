@@ -41,9 +41,11 @@ module jtag_user1_word_loader_sync_ip
    reg capture_shift_sync_sys = 1'b0;
    reg update_sync_sys = 1'b0;
    reg user1_sync_sys = 1'b0;
-   localparam [1:0] SCAN_IDLE = 2'd0, SCAN_SHIFT = 2'd1,
-                    SCAN_COMPLETE = 2'd2, SCAN_DROP = 2'd3;
-   reg [1:0] scan_phase = SCAN_IDLE;
+   localparam SPLIT_ADDRESS = USER1_PROTOCOL == 2 && WORD_ADDR_WIDTH > 5;
+   localparam [2:0] SCAN_IDLE = 3'd0, SCAN_SHIFT = 3'd1,
+                    SCAN_COMPLETE = 3'd2, SCAN_DROP = 3'd3,
+                    SCAN_FIRST = 3'd4, SCAN_SECOND = 3'd5, SCAN_ADDR = 3'd6;
+   reg [2:0] scan_phase = SCAN_IDLE;
    // USER1 共用一个扫描寄存器：上升事件后右移以准备下一位 TDO，
    // 下降事件只把已稳定的 TDI 写入最高位。两种事件不会同时发生。
    reg [USER1_SCAN_WIDTH-1:0] scan_shift_user1 = {USER1_SCAN_WIDTH{1'b0}};
@@ -85,35 +87,11 @@ module jtag_user1_word_loader_sync_ip
                         capture_shift_sync_sys && !update_sync_sys;
    wire load_read_data = user1_capture && !token_busy;
    wire read_capture_start = tck_fall_sys && load_read_data;
-   wire user1_shifting = scan_phase == SCAN_SHIFT && user1_sync_sys;
-   wire addr_shift;
-   generate
-      if (USER1_PROTOCOL == 2) begin: serial_address
-         // Count only through the last stored word-address bit. Stop at
-         // zero even for very long scans, so padding never enters the address.
-         localparam COUNT_WIDTH = $clog2(12 + WORD_ADDR_WIDTH);
-         localparam [COUNT_WIDTH-1:0] START = 11 + WORD_ADDR_WIDTH;
-         reg [COUNT_WIDTH-1:0] remaining = 0;
-         wire take_bit = user1_shifting && tck_fall_sys;
-         // At the second data fall, bit 0 has already moved down one slot.
-         wire addr_prefix = scan_shift_user1[USER1_SCAN_WIDTH-2] && tdi_sync_sys;
-         assign addr_shift = take_bit && remaining != 0 && remaining <= WORD_ADDR_WIDTH;
-         always @(posedge i_sys_clk) begin
-            if (i_rst)
-               remaining <= 0;
-            else if (read_capture_start)
-               remaining <= START;
-            else if (take_bit && remaining != 0) begin
-               if (remaining == START - 1'b1 && !addr_prefix)
-                  remaining <= 0;
-               else
-                  remaining <= remaining - 1'b1;
-            end
-         end
-      end else begin: parallel_address
-         assign addr_shift = 1'b0;
-      end
-   endgenerate
+   // All prefix and address phases still shift the full USER1 frame.
+   wire user1_shifting = user1_sync_sys && (scan_phase == SCAN_SHIFT ||
+      scan_phase == SCAN_FIRST || scan_phase == SCAN_SECOND || scan_phase == SCAN_ADDR);
+   wire addr_start = user1_sync_sys && tck_fall_sys && scan_phase == SCAN_SECOND && tdi_sync_sys;
+   wire addr_step = user1_sync_sys && tck_fall_sys && scan_phase == SCAN_ADDR;
 
    // The TAP samples user TDO on the falling edge. System-clock sampling
    // must load or advance the scan register before that edge.
@@ -184,9 +162,13 @@ module jtag_user1_word_loader_sync_ip
             else if (!user1_sync_sys)
                scan_phase <= user2_scan ? SCAN_SHIFT : SCAN_IDLE;
             else if (user1_capture)
-               scan_phase <= SCAN_SHIFT;
-            else if (scan_phase == SCAN_SHIFT && !capture_shift_sync_sys)
+               scan_phase <= SPLIT_ADDRESS ? SCAN_FIRST : SCAN_SHIFT;
+            else if (user1_shifting && !capture_shift_sync_sys)
                scan_phase <= SCAN_COMPLETE;
+            else if (SPLIT_ADDRESS && scan_phase == SCAN_FIRST)
+               scan_phase <= tdi_sync_sys ? SCAN_SECOND : SCAN_SHIFT;
+            else if (SPLIT_ADDRESS && scan_phase == SCAN_SECOND)
+               scan_phase <= tdi_sync_sys ? SCAN_ADDR : SCAN_SHIFT;
          end
          if (address_error_set) address_error <= 1'b1;
          if (wb_error_set) wb_error <= 1'b1;
@@ -213,7 +195,7 @@ module jtag_user1_word_loader_sync_ip
       .WORD_ADDR_WIDTH(WORD_ADDR_WIDTH), .BUFFER_READ_DATA(0),
       .DEFER_READ_ADDRESS_INCREMENT(1)) ram_controller (
       .i_clk(i_sys_clk), .i_rst(i_rst), .i_read_capture(read_capture_start),
-      .i_addr_shift(addr_shift), .i_addr_bit(tdi_sync_sys),
+      .i_addr_start(addr_start), .i_addr_step(addr_step), .i_addr_bit(tdi_sync_sys),
       .i_token(scan_shift_user1[32:0]),
       .i_token_valid(token_valid), .i_write_mode(write_mode),
       .i_read_mode(read_mode), .o_wb_adr(o_wb_adr),
