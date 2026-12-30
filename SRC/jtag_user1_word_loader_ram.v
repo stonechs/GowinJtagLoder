@@ -95,7 +95,9 @@ module jtag_user1_word_loader_ram
          wire [4:0] low = word_address[4:0];
          wire [4:0] next_low = low + 1'b1;
          reg rotating = 1'b0;
-         reg carry = 1'b0;
+         // serial_busy blocks requests during rotation. The inverted carry
+         // becomes the new address validity when the last bit rotates out.
+         wire carry = !address_valid;
          wire last = low == LAST_ROTATION;
          wire begin_addr = i_addr_start && !wb_cycle_pending;
          wire count_bit = i_addr_step && low != 0 && !wb_cycle_pending;
@@ -109,7 +111,6 @@ module jtag_user1_word_loader_ram
                word_address <= 0;
                address_valid <= 1'b1;
                rotating <= 1'b0;
-               carry <= 1'b0;
             end else if (begin_addr) begin
                // An explicit SET_ADDR supersedes the consumed read address.
                word_address[4:0] <= START;
@@ -125,14 +126,11 @@ module jtag_user1_word_loader_ram
                   word_address[4:0] <= rotating && last ? 5'd0 : next_low;
                if (rotating) begin
                   // Finish a full rotation even if carry clears on the first bit.
-                  carry <= carry && word_address[5];
-                  if (last) begin
-                     rotating <= 1'b0;
-                     address_valid <= !(carry && word_address[5]);
-                  end
+                  address_valid <= address_valid || !word_address[5];
+                  if (last) rotating <= 1'b0;
                end else if (increment_address && &low) begin
                   rotating <= 1'b1;
-                  carry <= 1'b1;
+                  address_valid <= 1'b0;
                end
             end
          end

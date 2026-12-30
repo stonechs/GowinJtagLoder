@@ -42,9 +42,10 @@ module jtag_user1_word_loader_sync_ip
    reg update_sync_sys = 1'b0;
    reg user1_sync_sys = 1'b0;
    localparam SPLIT_ADDRESS = USER1_PROTOCOL == 2 && WORD_ADDR_WIDTH > 5;
-   localparam [2:0] SCAN_IDLE = 3'd0, SCAN_SHIFT = 3'd1,
+   // In split mode all four USER1 shifting phases share bit 2.
+   localparam [2:0] SCAN_IDLE = 3'd0, SCAN_SHIFT = SPLIT_ADDRESS ? 3'd4 : 3'd1,
                     SCAN_COMPLETE = 3'd2, SCAN_DROP = 3'd3,
-                    SCAN_FIRST = 3'd4, SCAN_SECOND = 3'd5, SCAN_ADDR = 3'd6;
+                    SCAN_FIRST = 3'd7, SCAN_SECOND = 3'd6, SCAN_ADDR = 3'd5;
    reg [2:0] scan_phase = SCAN_IDLE;
    // USER1 共用一个扫描寄存器：上升事件后右移以准备下一位 TDO，
    // 下降事件只把已稳定的 TDI 写入最高位。两种事件不会同时发生。
@@ -88,8 +89,8 @@ module jtag_user1_word_loader_sync_ip
    wire load_read_data = user1_capture && !token_busy;
    wire read_capture_start = tck_fall_sys && load_read_data;
    // All prefix and address phases still shift the full USER1 frame.
-   wire user1_shifting = user1_sync_sys && (scan_phase == SCAN_SHIFT ||
-      scan_phase == SCAN_FIRST || scan_phase == SCAN_SECOND || scan_phase == SCAN_ADDR);
+   wire user1_shifting = user1_sync_sys &&
+                         (SPLIT_ADDRESS ? scan_phase[2] : scan_phase == SCAN_SHIFT);
    wire addr_start = user1_sync_sys && tck_fall_sys && scan_phase == SCAN_SECOND && tdi_sync_sys;
    wire addr_step = user1_sync_sys && tck_fall_sys && scan_phase == SCAN_ADDR;
 

@@ -78,17 +78,25 @@ module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
    // Observe after NBA so a one-cycle low increment cannot hide an extra clock.
    integer rotations = 0;
    integer step;
+   reg [21:0] prior_word;
+   reg expected_carry;
    reg [22:0] next_address;
    always @(posedge sys_clk) begin
       if (!rst && dut.ram_controller.increment_address) begin
-         next_address = {1'b0, wb_adr[23:2]} + 1'b1;
+         prior_word = wb_adr[23:2];
+         next_address = {1'b0, prior_word} + 1'b1;
          @(negedge sys_clk);
          if (USER1_PROTOCOL == 2 && WORD_ADDR_WIDTH > 5 && next_address[4:0] == 0) begin
             rotations = rotations + 1;
+            expected_carry = 1'b1;
             for (step = 0; step < WORD_ADDR_WIDTH-5; step = step + 1) begin
                if (!dut.ram_controller.serial_busy || !status[3] || wb_cyc ||
                    wb_adr[6:2] !== step[4:0])
                   $fatal(1, "bad carry cycle %0d at %h", step, wb_adr);
+               if (wb_adr[7] !== prior_word[5+step] ||
+                   dut.ram_controller.address_valid !== !expected_carry)
+                  $fatal(1, "wrong serial carry or bit at step %0d for %h", step, prior_word);
+               expected_carry = expected_carry && prior_word[5+step];
                @(negedge sys_clk);
             end
          end
