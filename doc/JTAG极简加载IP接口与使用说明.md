@@ -1,6 +1,6 @@
 # JTAG 极简 RAM 加载 IP 接口与使用说明
 
-- 2026-12-29 更新至 v0.0.13，采样时序详见[高云 GW_JTAG 用户接口时序说明与同步设计评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
+- 2026-12-29 更新至 v0.0.15，采样时序详见[高云 GW_JTAG 用户接口时序说明与同步设计评估](高云GW_JTAG用户接口时序说明与同步设计评估.md)。
 - 状态：接口说明与可复用 RTL 已整理；以文末验证记录为准，不代表任意 FPGA PHY 或 Wishbone 从设备均已实板验证。
 - 适用实现：USER1 ver1 和 ver2 扫描协议、32-bit Wishbone-like 单字 RAM 访问、USER2 8-bit 状态字。
 
@@ -100,15 +100,15 @@ assign serv_reset = sys_rst | serv_hold;
 
 ## 3. USER1 扫描协议
 
-主机与 FPGA 必须选用相同的协议和扫描长度，最低位先传。
+主机与 FPGA 必须选用相同的协议和扫描长度，最低位先传。v0.0.15 起，Tang Nano 4K 顶层、Gowin 同步前端、同步 IP、构建脚本和主机默认使用 ver2、33 位。字地址默认 16 位，构建时可用 `-JtagWordAddrWidth 22` 指定 22 位。异步 IP 和独立 RAM 控制器保留协议 1 默认值，同步 IP 会显式传递所选协议。详见[默认配置切换说明](ver2默认配置切换功能点详细修改说明书.md)。
 
-### ver1（默认）
+### ver1（兼容旧版）
 
 每个 token 是独立的 33-bit DR scan，LSB-first。`bit[32]=1` 表示控制 token，`bit[32]=0` 表示数据 token。控制 token 的 `[31:24]` 为 opcode，`[23:0]` 为参数。
 
 写数据与 TDO 回读数据均在 `[31:0]`。
 
-### ver2（同步桥）
+### ver2（同步桥默认）
 
 同步 IP 参数为 `USER1_PROTOCOL=2`、`USER1_SCAN_WIDTH=N`。N 默认 33，最小 33。N 大于 33 时额外的高位在最后传输，主机发送零、硬件忽略，TDO 在这些位补零。控制、写数据、读回均需连续移完 N 位。
 
@@ -187,7 +187,7 @@ python script/tangnano4k_jtag_word_loader.py path\to\program.bin
 ```text
 --ftd2xx <path>   D2XX DLL 路径；默认值来自 tangnano4k_gpio_jtag_loopback.py
 --channel {0,1}   FTDI 通道；默认 0（板载 USB Debugger 的 JTAG 通道）
---config {ver1,ver2}  与当前位流匹配的 USER1 协议，默认 ver1
+--config {ver1,ver2}  与当前位流匹配的 USER1 协议，默认 ver2，旧版位流请显式指定 ver1
 --user1-scan-width N  与当前位流匹配的 USER1 位数，默认 33
 --log <path>      日志文件；默认写入 build/jtag_word_loader_cli_logs/
 ```
@@ -221,7 +221,7 @@ python script/tangnano4k_jtag_word_loader.py --help
 
 ## 7. 验证记录
 
-- v0.0.13 的两版仿真和构建结果见[项目状态](project_status.md)。ver2 未上板。
+- v0.0.15 的仿真和构建结果见[项目状态](project_status.md)。本次默认切换未上板。
 
 - Icarus Verilog：`iverilog -g2012 -s jtag_user1_word_loader_ip SRC/Async/jtag_user1_word_loader_core.v SRC/jtag_user1_word_loader_ram.v SRC/Async/jtag_user1_word_loader_ip.v` elaboration 通过。
 - 集成仿真：`script/test_tangnano4k_jtag_word_loader_system.ps1 -OutputDir build/jtag_ip_api_system_sim -ServWidth 4` 通过；Verilator 5.055 devel、WinLibs G++ 16.2.0。

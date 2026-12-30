@@ -23,15 +23,15 @@ function Assert-ConfigRejected([hashtable]$Options, [string]$Pattern) {
 }
 
 $default = & $builder -ShowConfig
-if ($default -cne (& $builder -Config ver1 -ShowConfig)) { throw 'Default does not select ver1' }
-$saved = $default | ConvertFrom-Json
+if ($default -cne (& $builder -Config ver2 -ShowConfig)) { throw 'Default does not select ver2' }
+$saved = & $builder -Config ver1 -ShowConfig | ConvertFrom-Json
 $expected = @{
     WithCSR=0; ServWidth=4; ServCompress=0; JtagTckDelayStages=8; JtagTckSync=1
     JtagDebugTrace=0; JtagUser2ScanWidth=8; JtagWordAddrWidth=16
     SysClockMHz=27; JtagTckMHz=1.0; SecurityBit=0
     JtagUser1Protocol=1; JtagUser1ScanWidth=33
 }
-if ($saved.Config -ne 'ver1' -or $saved.Custom) { throw 'Unexpected default profile' }
+if ($saved.Config -ne 'ver1' -or $saved.Custom) { throw 'Unexpected ver1 profile' }
 foreach ($key in $expected.Keys) {
     if ($saved.Parameters.$key -ne $expected[$key]) { throw "ver1 mismatch for $key" }
 }
@@ -41,10 +41,16 @@ if (!$custom.Custom -or $custom.Parameters.JtagTckSync -ne 0 -or
     throw 'Explicit overrides, including zero, must win over file settings'
 }
 if ((& $builder -ServWidth 4 -ShowConfig) -cne $default) { throw 'Equal values marked as custom' }
-$ver2 = & $builder -Config ver2 -ShowConfig | ConvertFrom-Json
-if ($ver2.Custom -or $ver2.Parameters.JtagUser1Protocol -ne 2 -or
-    $ver2.Parameters.JtagUser1ScanWidth -ne 33 -or $ver2.Parameters.JtagWordAddrWidth -ne 16) {
-    throw 'Unexpected ver2 defaults'
+$ver2 = $default | ConvertFrom-Json
+if ($ver2.Config -ne 'ver2' -or $ver2.Custom) { throw 'Unexpected default profile' }
+$expected.JtagUser1Protocol = 2
+foreach ($key in $expected.Keys) {
+    if ($ver2.Parameters.$key -ne $expected[$key]) { throw "ver2 mismatch for $key" }
+}
+$wide = & $builder -JtagWordAddrWidth 22 -ShowConfig | ConvertFrom-Json
+if (!$wide.Custom -or $wide.Parameters.JtagUser1Protocol -ne 2 -or
+    $wide.Parameters.JtagWordAddrWidth -ne 22 -or (& $builder -ShowConfig) -cne $default) {
+    throw '22-bit override must apply only to the current ver2 build'
 }
 $long = & $builder -Config ver2 -JtagUser1ScanWidth 40 -ShowConfig | ConvertFrom-Json
 if (!$long.Custom -or $long.Parameters.JtagUser1ScanWidth -ne 40) { throw 'USER1 width ignored' }

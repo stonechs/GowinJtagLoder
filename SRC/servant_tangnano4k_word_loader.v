@@ -12,7 +12,7 @@ module servant_tangnano4k_word_loader #(
    parameter JTAG_USER2_SCAN_WIDTH = 8,
    parameter JTAG_WORD_ADDR_WIDTH = 16,
    parameter JTAG_DEBUG_TRACE = 0,
-   parameter JTAG_USER1_PROTOCOL = 1,
+   parameter JTAG_USER1_PROTOCOL = 2,
    parameter JTAG_USER1_SCAN_WIDTH = 33
 ) (
    input wire i_clk,

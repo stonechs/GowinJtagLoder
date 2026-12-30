@@ -9,9 +9,9 @@ param(
     [ValidateSet(0, 1, 2)]
     [int]$DeassertMode = 0,
     [ValidateSet(8, 33)]
-    [int]$User2ScanWidth = 33,
+    [int]$User2ScanWidth = 8,
     [ValidateSet(1, 2)]
-    [int]$User1Protocol = 1,
+    [int]$User1Protocol = 2,
     [ValidateRange(33, 2147483647)]
     [int]$User1ScanWidth = 33
 )

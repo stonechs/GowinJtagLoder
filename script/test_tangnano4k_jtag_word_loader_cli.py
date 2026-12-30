@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 import sys
 import tempfile
@@ -36,6 +37,21 @@ class LoaderCliTests(unittest.TestCase):
                 self.assertEqual(command[offset+3:offset+6], b"\x4B\x01\x01")
                 return bits, tdi, bytes(rx)
         self.fail("no Exit1-DR bit")
+
+    def test_default_protocol(self) -> None:
+        parser = argparse.ArgumentParser()
+        loader.add_protocol_args(parser)
+        args = parser.parse_args([])
+        self.assertEqual((args.config, args.user1_scan_width), ("ver2", 33))
+        self.assertEqual(parser.parse_args(["--config", "ver1"]).config, "ver1")
+        self.assertEqual(loader.User1Format(), loader.VER2)
+        token = loader.control_token(loader.OP_SET_ADDR, 0x123456)
+        command, size = loader.encode_scan(token, sample_word=True)
+        bits, tdi, rx = self.shift_dr(command, 0xA5C39E71 << 1)
+        self.assertEqual((bits, tdi, len(rx)), (33, 0x2468AC03, size))
+        self.assertEqual(loader.decode_scan_word(rx), 0xA5C39E71)
+        # Each USB batch appends MPSSE SEND_IMMEDIATE after the scan.
+        self.assertEqual(next(loader.scan_batch([(token, True)])), (command + b"\x87", (size,), (True,)))
 
     def test_ver2_wire_format(self) -> None:
         vectors = [(loader.control_token(op), raw)
@@ -94,7 +110,7 @@ class LoaderCliTests(unittest.TestCase):
     def test_token_layout_and_scan_bit_order(self) -> None:
         token = loader.control_token(loader.OP_SET_ADDR, 0x123456)
         self.assertEqual(token, 0x101123456)
-        command, rx_size = loader.encode_scan(token)
+        command, rx_size = loader.encode_scan(token, fmt=loader.VER1)
         self.assertEqual(rx_size, 1)
         self.assertTrue(command.startswith(b"\x4B\x02\x01"))
         self.assertEqual(command[3:15], b"\x1B\x07\x56\x1B\x07\x34\x1B\x07\x12\x1B\x07\x01")
@@ -110,8 +126,8 @@ class LoaderCliTests(unittest.TestCase):
             responses.append((byte & 0x7F) << 1)
             responses.append(0x80 if byte & 0x80 else 0x00)
         responses.append(0x00)  # the sampled 33rd TDO bit is not part of the word
-        self.assertEqual(loader.decode_scan_word(bytes(responses)), value)
-        command, rx_size = loader.encode_scan(loader.data_token(), sample_word=True)
+        self.assertEqual(loader.decode_scan_word(bytes(responses), loader.VER1), value)
+        command, rx_size = loader.encode_scan(loader.data_token(), sample_word=True, fmt=loader.VER1)
         self.assertEqual(rx_size, 9)
         self.assertEqual(command.count(0x3B), 8)
 

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Bitstream = 'build\tangnano4k\impl\pnr\project.fs',
+    [string]$Bitstream,
     [string]$Image,
     [ValidateRange(0, 1)]
     [int]$Channel = 0,
@@ -14,6 +14,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if (!$PSBoundParameters.ContainsKey('Bitstream')) {
+    $version = (Get-Content -LiteralPath (Join-Path $repoRoot 'VERSION') -Raw).Trim()
+    $Bitstream = "release/v$version/project.fs"
+}
 $bitstreamPath = if ([IO.Path]::IsPathRooted($Bitstream)) {
     [IO.Path]::GetFullPath($Bitstream)
 } else {
@@ -42,7 +46,7 @@ if (Test-Path -LiteralPath $manifest -PathType Leaf) {
     $Config = "ver$protocol"
     $User1ScanWidth = $width
 } else {
-    if (!$Config) { $Config = 'ver1' }
+    if (!$Config) { $Config = 'ver2' }
     if (!$PSBoundParameters.ContainsKey('User1ScanWidth')) { $User1ScanWidth = 33 }
 }
 if ($User1ScanWidth -lt 33 -or ($Config -eq 'ver1' -and $User1ScanWidth -ne 33)) {

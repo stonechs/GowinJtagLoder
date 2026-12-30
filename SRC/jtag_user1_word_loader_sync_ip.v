@@ -7,7 +7,7 @@ module jtag_user1_word_loader_sync_ip
     parameter WORD_ADDR_WIDTH = 16,
     parameter USER2_SCAN_WIDTH = 8,
     parameter DEBUG_TRACE = 0,
-    parameter USER1_PROTOCOL = 1,
+    parameter USER1_PROTOCOL = 2,
     parameter USER1_SCAN_WIDTH = 33)
   (input wire i_sys_clk,
    input wire i_rst,

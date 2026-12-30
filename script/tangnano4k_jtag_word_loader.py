@@ -42,7 +42,7 @@ STATUS_READ_MODE = 1 << 6
 
 @dataclass(frozen=True)
 class User1Format:
-    protocol: int = 1
+    protocol: int = 2
     width: int = 33
 
     def __post_init__(self) -> None:
@@ -66,12 +66,13 @@ class User1Format:
         return ((token & 0xFFFFFF) << 9) | command
 
 
-VER1 = User1Format()
+VER1 = User1Format(1)
+VER2 = User1Format(2)
 
 
 def add_protocol_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--config", choices=("ver1", "ver2"), default="ver1",
-                        help="USER1 protocol matching the active bitstream (default: ver1)")
+    parser.add_argument("--config", choices=("ver1", "ver2"), default="ver2",
+                        help="USER1 protocol matching the active bitstream (default: ver2)")
     parser.add_argument("--user1-scan-width", type=int, default=33,
                         help="USER1 scan length in bits, matching the active bitstream")
 
@@ -111,7 +112,7 @@ def data_token(word: int = 0) -> int:
     return word
 
 
-def encode_scan(token: int, sample_word: bool = False, fmt: User1Format = VER1) -> tuple[bytes, int]:
+def encode_scan(token: int, sample_word: bool = False, fmt: User1Format = VER2) -> tuple[bytes, int]:
     """Build one independent DR scan; returns MPSSE bytes and expected RX size.
 
     BL702 accepts the already board-used TMS+read command (0x6B), but not the
@@ -150,7 +151,7 @@ def encode_scan(token: int, sample_word: bool = False, fmt: User1Format = VER1) 
     return bytes(command), (9 + int(fmt.width > 33) if sample_word else 1)
 
 
-def decode_scan_word(response: bytes, fmt: User1Format = VER1) -> int:
+def decode_scan_word(response: bytes, fmt: User1Format = VER2) -> int:
     """Decode a complete RAM word, including ver2 TDO bit 32."""
     expected = 9 + int(fmt.width > 33)
     if len(response) != expected:
@@ -172,7 +173,7 @@ def decode_scan_word(response: bytes, fmt: User1Format = VER1) -> int:
 
 
 def scan_batch(tokens: list[tuple[int, bool]], max_command_bytes: int = MAX_COMMAND_BYTES,
-               fmt: User1Format = VER1):
+               fmt: User1Format = VER2):
     """Yield batches of complete scans with their response layout."""
     commands = bytearray()
     rx_sizes: list[int] = []
@@ -209,7 +210,7 @@ def read_responses(dev: FTDI, expected: int, timeout: float = 3.0) -> bytes:
 
 def transfer_scans(dev: FTDI, tokens: list[tuple[int, bool]]) -> list[int | None]:
     results: list[int | None] = []
-    fmt = getattr(dev, "user1", VER1)
+    fmt = getattr(dev, "user1", VER2)
     for command, rx_sizes, sampled in scan_batch(tokens, fmt=fmt):
         dev.write(command)
         raw = read_responses(dev, sum(rx_sizes))

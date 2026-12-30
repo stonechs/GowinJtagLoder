@@ -1,9 +1,9 @@
 `timescale 1ns/1ps
 `default_nettype none
-module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 33,
+module jtag_user1_word_loader_sync_tb #(parameter USER2_SCAN_WIDTH = 8,
                                        parameter MEM_BYTES = 16384,
                                        parameter WORD_ADDR_WIDTH = 16,
-                                       parameter USER1_PROTOCOL = 1,
+                                       parameter USER1_PROTOCOL = 2,
                                        parameter USER1_SCAN_WIDTH = 33);
    localparam RAM_WORDS = MEM_BYTES / 4;
    localparam LIMIT_WORDS = RAM_WORDS < (1 << WORD_ADDR_WIDTH) ?

@@ -9,7 +9,7 @@ module gw_jtag_user1_word_loader
     // Selects USER1/USER2 system-clock oversampling; the raw GW_JTAG TCK is not delayed.
     parameter USE_SYSCLK_TCK = 1,
     parameter DEBUG_TRACE = 0,
-    parameter USER1_PROTOCOL = 1,
+    parameter USER1_PROTOCOL = 2,
     parameter USER1_SCAN_WIDTH = 33)
   (input wire i_sys_clk,
    input wire i_rst,

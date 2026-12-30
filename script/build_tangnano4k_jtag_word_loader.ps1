@@ -26,7 +26,7 @@ param(
     [int]$SecurityBit,
     [string]$GowinRoot = 'C:\Gowin\Gowin_V1.9.11.03_Education_x64',
     [ValidatePattern('^[a-zA-Z][a-zA-Z0-9_-]*$')]
-    [string]$Config = 'ver1',
+    [string]$Config = 'ver2',
     [switch]$ShowConfig,
     [ValidateSet(1, 2)]
     [int]$JtagUser1Protocol,
@@ -88,10 +88,10 @@ if ($ShowConfig) { Write-Output $configJson; return }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 if (-not $OutputDir) { $OutputDir = "build/$Config/$stamp/tangnano4k" }
 $releaseDir = Join-Path $repoRoot "release/v$version"
-# Preserve the existing default artifact paths. Keep variants out of ver1.
+# Only the default profile owns the version root.
 if ($custom) {
     $releaseDir = Join-Path $releaseDir "configs/$Config/custom-$stamp"
-} elseif ($Config -ne 'ver1') {
+} elseif ($Config -ne 'ver2') {
     $releaseDir = Join-Path $releaseDir "configs/$Config"
 }
 Write-Output "Build configuration: $configJson"

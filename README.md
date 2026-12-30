@@ -21,7 +21,7 @@ Tang Nano 4K USER1 JTAG RAM loader 与可复用 RTL IP 的独立整理副本。�
 python .\script\tangnano4k_jtag_word_loader.py ./examples/samples/blinky.bin
 ```
 
-上面的命令默认使用 ver1。若 FPGA 运行 ver2，请追加 `--config ver2`。若扫描长度改为 40 位，还需追加 `--user1-scan-width 40`。直接执行 Python 时，主机无法自动判断板上的协议和长度。
+从 v0.0.15 起，下载、冒烟和压力测试默认使用 **ver2、33 位**。若 FPGA 运行旧的 ver1 位流，请追加 `--config ver1`。若 ver2 扫描长度改为 40 位，请追加 `--user1-scan-width 40`。直接执行 Python 时，主机无法自动判断板上的协议和长度。
 
 查看选项：
 
@@ -39,7 +39,7 @@ CLI 使用 Tang Nano 4K 板载 BL702 的 D2XX/MPSSE 兼容接口。输入为 1�
 python .\script\test_tangnano4k_jtag_word_loader_cli.py
 .\script\test_tangnano4k_build_config.ps1
 .\script\test_jtag_user1_word_loader_sync.ps1 -OutputDir build\sync_test
-.\script\test_jtag_user1_word_loader_sync.ps1 -User1Protocol 2 -User1ScanWidth 33 -User2ScanWidth 8 -OutputDir build\sync_ver2
+.\script\test_jtag_user1_word_loader_sync.ps1 -User1Protocol 1 -OutputDir build\sync_ver1
 .\script\test_tangnano4k_jtag_word_loader_system.ps1 -OutputDir build\system_test -ServWidth 1 -ServCompress 1
 ```
 
@@ -57,15 +57,16 @@ fusesoc library add GoWinJtagLoader .
 
 ### 选择构建配置
 
-默认配置 [`ver1`](script/config/ver1.psd1) 保存了 v0.0.9 的实际构建参数。配置名与 `VERSION` 中的项目发布版本独立。省略 `-Config` 与指定 `-Config ver1` 效果相同。
+从 v0.0.15 起，省略 `-Config` 等效于 `-Config ver2`，使用优化后的同步方案。[ver1](script/config/ver1.psd1) 保留旧协议。默认字地址为 16 位，`-JtagWordAddrWidth 22` 仅覆盖当次构建，样例 RAM 仍为 16 KiB。配置名与 `VERSION` 中的项目版本独立。
 
 ```powershell
 # 只看生效参数，不运行综合
-.\script\build_tangnano4k_jtag_word_loader.ps1 -Config ver1 -ShowConfig
+.\script\build_tangnano4k_jtag_word_loader.ps1 -ShowConfig
 
 # 生成 SRAM 位流、Gowin 工程和资源报告
+.\script\build_tangnano4k_jtag_word_loader.ps1
+.\script\build_tangnano4k_jtag_word_loader.ps1 -JtagWordAddrWidth 22
 .\script\build_tangnano4k_jtag_word_loader.ps1 -Config ver1
-.\script\build_tangnano4k_jtag_word_loader.ps1 -Config ver2
 .\script\build_tangnano4k_jtag_word_loader.ps1 -Config ver2 -JtagUser1ScanWidth 40
 ```
 
@@ -73,9 +74,12 @@ fusesoc library add GoWinJtagLoader .
 
 v0.0.13 的 ver2 将字地址低 5 位复用为扫描计数器，高位从 TDI 串行装载，低位在 Update-DR 一次写回。普通递增只需一个系统时钟，低位溢出时高位串行加一。默认 16 位字地址在溢出时额外用 11 拍，期间 USER2 报告 BUSY。主机帧格式不变。详见[低五位复用与高位串行进位说明](doc/ver2低五位计数复用与高位串行进位功能点详细修改说明书.md)。
 
-| ver1 参数组 | 默认值 |
+v0.0.14 起，ver2 复用移位状态的最高位和旋转期间的地址有效位。详见[扫描与地址控制优化](doc/ver2扫描及地址控制优化功能点详细修改说明书.md)。异步方案仍用 `-Config ver1 -JtagTckSync 0`。
+
+| ver2 参数组 | 默认值 |
 |---|---|
 | SERV | `ServWidth=4`、`WithCSR=0`、`ServCompress=0` |
+| USER1 | `JtagUser1Protocol=2`、`JtagUser1ScanWidth=33` |
 | JTAG | `JtagTckSync=1`、`JtagDebugTrace=0`、`JtagUser2ScanWidth=8`、`JtagWordAddrWidth=16` |
 | 异步备选 | `JtagTckDelayStages=8`，同步模式下不插入延迟链 |
 | 时钟和位流 | `SysClockMHz=27`、`JtagTckMHz=1.0`、`SecurityBit=0` |
@@ -86,7 +90,7 @@ v0.0.13 的 ver2 将字地址低 5 位复用为扫描计数器，高位从 TDI �
 
 | 构建方式 | 交付目录 |
 |---|---|
-| 默认 ver1 | `release/v<项目版本>/` |
+| 默认 ver2 | `release/v<项目版本>/` |
 | 其他命名配置 | `release/v<项目版本>/configs/<配置名>/` |
 | 命令行改变配置值 | `release/v<项目版本>/configs/<配置名>/custom-<时间戳>/` |
 
@@ -94,7 +98,7 @@ v0.0.13 的 ver2 将字地址低 5 位复用为扫描计数器，高位从 TDI �
 
 板级验收脚本 `script/test_tangnano4k_jtag_word_loader_board.ps1` 会对 FPGA 配置 SRAM 编程，并通过 JTAG 写入/回读片内 RAM；它不写 Flash。执行前确认连接的是目标板，日志保存在 `build/`。
 
-脚本从交付目录或构建根目录的 `build_config.json` 读取协议和位数。显式参数与清单冲突会在编程前报错。单独复制位流时请一并保留清单，或用 `-Config ver2 -User1ScanWidth 33` 指定实际协议和位数。无清单、无参数时按 ver1 处理。
+省略 `-Bitstream` 时，板测脚本选择当前版本交付根目录下的 `project.fs`。脚本从交付目录或构建根目录的 `build_config.json` 读取协议和位数。显式参数与清单冲突会在编程前报错。旧清单缺少协议字段时按 ver1 处理。无清单、无参数时按 ver2、33 位处理。单独复制旧 ver1 位流时请带上清单或显式指定 `-Config ver1`。
 
 ```powershell
 $version = (Get-Content .\VERSION -Raw).Trim()
